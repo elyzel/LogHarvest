@@ -9,7 +9,9 @@ Modo Forensic.
 .PARAMETER Profile
 Full, Access ou Persistence. O padrão automático é Full.
 .PARAMETER CaseId
-Identificador do caso.
+Identificador técnico opcional para preservar a referência de um chamado.
+.PARAMETER CaseName
+Nome exibido no relatório e no manifesto, como Caso 123.
 .PARAMETER Examiner
 Nome do examinador.
 .PARAMETER Notes
@@ -39,6 +41,8 @@ param(
     [ValidateSet('Forensic')][string]$Mode = 'Forensic',
     [ValidateSet('Full','Access','Persistence')][string]$Profile,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')][string]$CaseId,
+    [ValidatePattern('^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,100}$')]
+    [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })][string]$CaseName,
     [ValidateNotNullOrEmpty()][string]$Examiner,
     [string]$Notes,
     [ValidateSet('LastHour','Last6Hours','Last24Hours','Today','Yesterday','Last7Days','Last30Days','Last90Days','Custom')]
@@ -56,47 +60,23 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Resolve-ForensicOutput {
+function Get-ForensicCaseId {
     <#
     .SYNOPSIS
-    Resolve e valida a pasta local antes de iniciar a coleta.
-    .PARAMETER Path
-    Caminho informado, absoluto ou relativo.
-    .PARAMETER WindowsHost
-    Indica que o processo está no Windows.
+    Deriva um identificador seguro para a pasta do caso.
+    .PARAMETER Name
+    Nome informado pelo examinador.
     .EXAMPLE
-    Resolve-ForensicOutput -Path './output' -WindowsHost $false
+    Get-ForensicCaseId -Name 'Caso 123'
     #>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path,
-        [Parameter(Mandatory)][bool]$WindowsHost
-    )
+    param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Name)
 
-    $expanded = [Environment]::ExpandEnvironmentVariables($Path.Trim().Trim('"').Trim("'"))
-    $expanded = [regex]::Replace($expanded,'\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?<name>[A-Za-z_][A-Za-z0-9_]*)',{
-        param($match)
-        $value = [Environment]::GetEnvironmentVariable($match.Groups['name'].Value)
-        if ($null -eq $value) { return $match.Value }
-        return $value
-    })
-    if ($expanded -eq '~' -or $expanded -match '^~[/\\]') {
-        $homeDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-        if ($expanded.Length -eq 1) { $expanded = $homeDirectory }
-        else { $expanded = Join-Path $homeDirectory $expanded.Substring(2) }
-    }
-    if ($WindowsHost) { return Initialize-OutputDirectory -Path $expanded }
-
-    if ($expanded -match '^[A-Za-z]:|^\\\\' -or [string]::IsNullOrWhiteSpace($expanded)) {
-        throw 'Informe um caminho válido do Ubuntu.'
-    }
-    $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($expanded)
-    [void][IO.Directory]::CreateDirectory($absolute)
-    $testPath = Join-Path $absolute ('.logharvest-write-' + [guid]::NewGuid().ToString('N'))
-    $probe = [IO.FileStream]::new($testPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::DeleteOnClose)
-    try { $probe.WriteByte(0); $probe.Flush() }
-    finally { $probe.Dispose() }
-    return $absolute
+    $identifier = $Name.Normalize([Text.NormalizationForm]::FormD) -replace '\p{Mn}', ''
+    $identifier = ($identifier -creplace '[^a-zA-Z0-9_]+', '-').Trim([char[]]'-_')
+    if (-not $identifier) { return 'Caso' }
+    if ($identifier.Length -gt 64) { $identifier = $identifier.Substring(0,64).TrimEnd([char[]]'-_') }
+    return $identifier
 }
 
 $modules = Join-Path $PSScriptRoot 'modules'
@@ -138,6 +118,8 @@ try {
 
     $selectedProfile = $Profile
     $selectedCase = $CaseId
+    $selectedCaseName = $CaseId
+    if ($CaseName) { $selectedCaseName = $CaseName.Trim() }
     $selectedExaminer = $Examiner
     $selectedNotes = $Notes
     $selectedPeriod = $Period
@@ -157,22 +139,23 @@ try {
     )
 
     if ($NoMenu) {
-        if (-not $selectedCase -or -not $selectedExaminer -or -not $selectedPeriod -or ($selectedPeriod -eq 'Custom' -and $dateArgs.Count -ne 2)) {
-            throw 'Com -NoMenu, informe -CaseId, -Examiner e -Period ou o par -Start/-End.'
+        if (-not $selectedCaseName -or -not $selectedExaminer -or -not $selectedPeriod -or ($selectedPeriod -eq 'Custom' -and $dateArgs.Count -ne 2)) {
+            throw 'Com -NoMenu, informe -CaseName (ou -CaseId), -Examiner e -Period ou o par -Start/-End.'
         }
         if (-not $selectedProfile) { $selectedProfile = 'Full' }
     }
     else {
         Write-Host "Análise Forense | $hostPlatform | $privilege" -ForegroundColor Cyan
         if (-not $selectedProfile) {
-            $selectedProfile = Show-Menu -Title 'Perfil forense' -Options $profiles
+            $selectedProfile = Read-LogHarvestChoice -Title 'Perfil forense' -Options $profiles -Ascii:$Ascii
             if (-not $selectedProfile) { exit 0 }
         }
-        while (-not $selectedCase) {
-            $answer = Read-Host 'ID do caso (letras, números, hífen ou sublinhado)'
+        while (-not $selectedCaseName) {
+            $answer = Read-Host 'Insira o nome do caso (Exemplo: Caso 123)'
             if ($null -eq $answer) { exit 0 }
-            if ($answer.Trim() -match '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { $selectedCase = $answer.Trim() }
-            else { Write-Host 'Informe um identificador válido de até 64 caracteres.' -ForegroundColor Yellow }
+            $answer = $answer.Trim()
+            if ($answer -match '^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,100}$') { $selectedCaseName = $answer }
+            else { Write-Host 'Informe um nome com até 100 caracteres em uma linha.' -ForegroundColor Yellow }
         }
         while (-not $selectedExaminer) {
             $answer = Read-Host 'Nome do examinador'
@@ -181,33 +164,21 @@ try {
         }
         if (-not $PSBoundParameters.ContainsKey('Notes')) { $selectedNotes = Read-Host 'Observações (opcional)' }
         if (-not $selectedPeriod) {
-            $selectedPeriod = Show-Menu -Title 'Período dos eventos' -Options @(Get-PeriodOption)
+            $selectedPeriod = Read-LogHarvestChoice -Title 'Período dos eventos' -Options @(Get-PeriodOption) -Ascii:$Ascii
             if (-not $selectedPeriod) { exit 0 }
         }
     }
 
+    if (-not $selectedCase) { $selectedCase = Get-ForensicCaseId -Name $selectedCaseName }
     $range = Get-TimeRange -Period $selectedPeriod @dateArgs -Interactive:(-not $NoMenu)
     if ($null -eq $range) { exit 0 }
-    $selectedPath = $OutputPath
-    $destination = $null
-    while (-not $destination) {
-        if (-not $selectedPath -and -not $NoMenu) {
-            $selectedPath = Read-Host "Pasta de saída [$defaultFolder]"
-            if ($null -eq $selectedPath) { exit 0 }
-        }
-        if (-not $selectedPath) { $selectedPath = $defaultFolder }
-        try { $destination = Resolve-ForensicOutput -Path $selectedPath -WindowsHost $windowsHost }
-        catch {
-            if ($NoMenu) { throw }
-            Write-Host $_.Exception.Message -ForegroundColor Yellow
-            $selectedPath = $null
-        }
-    }
+    $destination = Get-LogHarvestOutputDirectory -DefaultPath $defaultFolder -Path $OutputPath -Interactive:(-not $NoMenu)
+    if ($null -eq $destination) { exit 0 }
 
     if (-not $NoMenu) {
         $culture = [cultureinfo]::GetCultureInfo('pt-BR')
         $currentProfile = $profiles | Where-Object Value -eq $selectedProfile
-        Write-Host "Caso $selectedCase | $($currentProfile.Label) | $selectedExaminer"
+        Write-Host "$selectedCaseName | $($currentProfile.Label) | $selectedExaminer"
         Write-Host "$($range.Start.ToString('dd/MM/yyyy HH:mm',$culture)) até $($range.End.ToString('dd/MM/yyyy HH:mm',$culture))"
         Write-Host "Destino $destination"
         try {
@@ -237,7 +208,7 @@ try {
         if ($windowsHost -and $privilege -eq 'Usuário padrão' -and $selectedProfile -in 'Full','Access') {
             if (Read-Confirmation -Prompt 'Relançar como administrador para incluir o canal Segurança?') {
                 $elevated = @{
-                    Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $selectedCase
+                    Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $selectedCase; CaseName = $selectedCaseName
                     Examiner = $selectedExaminer; Notes = [string]$selectedNotes; MaxEvents = $MaxEvents
                     Start = $range.Start; End = $range.End; OutputPath = $destination
                     NoMenu = $true; Silent = [bool]$Silent
@@ -249,7 +220,7 @@ try {
     }
 
     $settings = @{
-        Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $selectedCase; Examiner = $selectedExaminer
+        Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $selectedCase; CaseName = $selectedCaseName; Examiner = $selectedExaminer
         Notes = $selectedNotes; Range = $range; Directory = $destination; MaxEvents = $MaxEvents
         Privilege = $privilege; Silent = $Silent; TerminalProgress = (-not $NoMenu); Ascii = $Ascii
     }

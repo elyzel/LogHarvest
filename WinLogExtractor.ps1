@@ -49,7 +49,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $timer = [Diagnostics.Stopwatch]::new()
-$logPath = Join-Path $PSScriptRoot 'output\WinLogExtractor.log'
+$defaultFolder = Join-Path $PSScriptRoot 'output'
+$logPath = Join-Path $defaultFolder 'WinLogExtractor.log'
 $scriptPath = $PSCommandPath
 $exitCode = 0
 try {
@@ -57,7 +58,6 @@ try {
         Import-Module (Join-Path (Join-Path $PSScriptRoot 'modules') "$module.psm1")
     }
 
-    if (-not $OutputPath) { $OutputPath = Join-Path $PSScriptRoot 'output' }
     $isAdmin = Test-IsAdmin
     if ($Silent) { $WarningPreference = 'SilentlyContinue' }
     Write-ToolLog -Path $logPath -Level INFO -Message "Sessão iniciada. PowerShell $($PSVersionTable.PSVersion); administrador=$isAdmin."
@@ -105,7 +105,7 @@ try {
     $modes = @(
         @{ Label = 'Extração Específica'; Value = 'Specific'; Available = $true; Detail = 'Marcar um ou mais logs' }
         @{ Label = 'Extração Completa'; Value = 'Complete'; Available = $true; Detail = 'Todos os logs ativos' }
-        @{ Label = 'Análise Forense'; Value = 'Forensic'; Available = $true; Detail = 'Pacote de evidências com manifesto e SHA-256' }
+        @{ Label = 'Análise Forense'; Value = 'Forensic'; Available = $true; Detail = 'Evidências, manifesto e SHA-256' }
     )
     do {
         $exitCode = 0
@@ -113,7 +113,7 @@ try {
         try {
             $mode = $null
             while ($chosenLogTypes.Count -eq 0) {
-                $mode = Show-Menu -Title 'Modo de extração | Passo 2/7' -Options $modes
+                $mode = Read-LogHarvestChoice -Title 'Modo de extração | Passo 2/7' -Options $modes -Ascii:$Ascii
                 if (-not $mode -or $mode -eq 'Forensic') { break }
                 if ($mode -eq 'Complete') { $chosenLogTypes = @('All'); break }
 
@@ -167,7 +167,7 @@ try {
             }
 
             if (-not $chosenPeriod) {
-                $chosenPeriod = Show-Menu -Title 'Período' -Options @(Get-PeriodOption)
+                $chosenPeriod = Read-LogHarvestChoice -Title 'Período' -Options @(Get-PeriodOption) -Ascii:$Ascii
                 if (-not $chosenPeriod) { break }
             }
             $range = Get-TimeRange -Period $chosenPeriod @givenDates -Interactive:(-not $NoMenu)
@@ -182,14 +182,15 @@ try {
                         if (-not $available) { $detail = 'disponível para fontes individuais' }
                         @{ Label = $name.ToUpperInvariant(); Value = $name; Available = $available; Detail = $detail }
                     }
-                    $chosenFormat = Show-Menu -Title 'Formato' -Options $options
+                    $chosenFormat = Read-LogHarvestChoice -Title 'Formato' -Options $options -Ascii:$Ascii
                     if (-not $chosenFormat) { break }
                 }
             }
             if ($chosenFormat -eq 'evtx' -and $includesAll) {
                 throw 'EVTX exige fontes individuais; All gera uma extração agregada.'
             }
-            $destination = Initialize-OutputDirectory -Path $OutputPath
+            $destination = Get-LogHarvestOutputDirectory -DefaultPath $defaultFolder -Path $OutputPath -Interactive:(-not $NoMenu)
+            if ($null -eq $destination) { break }
 
             if (-not $NoMenu) {
                 $levelLabel = 'Todos'

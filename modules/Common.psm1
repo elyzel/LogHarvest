@@ -143,4 +143,86 @@ exit `$LASTEXITCODE
     }
 }
 
-Export-ModuleMember -Function Test-IsAdmin, Write-ToolLog, Initialize-OutputDirectory, Start-ElevatedExtraction
+function Resolve-LogHarvestOutputPath {
+    <#
+    .SYNOPSIS
+    Resolve e valida a pasta local antes de iniciar a coleta.
+    .PARAMETER Path
+    Caminho informado, absoluto ou relativo.
+    .PARAMETER WindowsHost
+    Indica que o processo está no Windows.
+    .EXAMPLE
+    Resolve-LogHarvestOutputPath -Path './output' -WindowsHost $false
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path,
+        [Parameter(Mandatory)][bool]$WindowsHost
+    )
+
+    $expanded = [Environment]::ExpandEnvironmentVariables($Path.Trim().Trim('"').Trim("'"))
+    $expanded = [regex]::Replace($expanded,'\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)\}|\$(?<name>[A-Za-z_][A-Za-z0-9_]*)',{
+        param($match)
+        $value = [Environment]::GetEnvironmentVariable($match.Groups['name'].Value)
+        if ($null -eq $value) { return $match.Value }
+        return $value
+    })
+    if ($expanded -eq '~' -or $expanded -match '^~[/\\]') {
+        $homeDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        if ($expanded.Length -eq 1) { $expanded = $homeDirectory }
+        else { $expanded = Join-Path $homeDirectory $expanded.Substring(2) }
+    }
+    if ($WindowsHost) { return Initialize-OutputDirectory -Path $expanded }
+
+    if ($expanded -match '^[A-Za-z]:|^\\\\' -or [string]::IsNullOrWhiteSpace($expanded)) {
+        throw 'Informe um caminho válido do Ubuntu.'
+    }
+    $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($expanded)
+    [void][IO.Directory]::CreateDirectory($absolute)
+    $testPath = Join-Path $absolute ('.logharvest-write-' + [guid]::NewGuid().ToString('N'))
+    $probe = [IO.FileStream]::new($testPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::DeleteOnClose)
+    try { $probe.WriteByte(0); $probe.Flush() }
+    finally { $probe.Dispose() }
+    return $absolute
+}
+
+function Get-LogHarvestOutputDirectory {
+    <#
+    .SYNOPSIS
+    Escolhe e valida o destino comum aos três modos de extração.
+    .PARAMETER DefaultPath
+    Pasta usada quando a entrada estiver vazia.
+    .PARAMETER Path
+    Caminho já informado por parâmetro.
+    .PARAMETER Interactive
+    Permite pedir um caminho e corrigir um destino inválido.
+    .EXAMPLE
+    Get-LogHarvestOutputDirectory -DefaultPath $defaultFolder -Interactive
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DefaultPath,
+        [string]$Path,
+        [switch]$Interactive
+    )
+
+    $candidate = $Path
+    $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    while ($true) {
+        if ($Interactive -and [string]::IsNullOrWhiteSpace($candidate)) {
+            Write-Host 'Enter usa a pasta output do projeto.' -ForegroundColor DarkGray
+            $candidate = Read-Host 'Insira o caminho completo onde devo exportar'
+            if ($null -eq $candidate) { return }
+        }
+        if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = $DefaultPath }
+        try { return Resolve-LogHarvestOutputPath -Path $candidate -WindowsHost $windowsHost }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch {
+            if (-not $Interactive) { throw }
+            Write-Host $_.Exception.Message -ForegroundColor Yellow
+            $candidate = $null
+        }
+    }
+}
+
+Export-ModuleMember -Function Test-IsAdmin, Write-ToolLog, Initialize-OutputDirectory, Get-LogHarvestOutputDirectory, Start-ElevatedExtraction

@@ -120,9 +120,9 @@ function Write-CaseReport {
     $writer = [IO.StreamWriter]::new($Path,$false,$script:Utf8Bom)
     try {
         $writer.WriteLine('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Relatório forense</title><style>body{color:#162434;background:#f6f8fa;font:16px system-ui;margin:2rem}table{width:100%;border-collapse:collapse;background:white;margin-bottom:1.5rem}td,th{padding:.6rem;text-align:left;border:1px solid #ccd7e2;vertical-align:top;overflow-wrap:anywhere}th{background:#1d3d57;color:white}td{white-space:pre-wrap}</style>')
-        $caseId = [Net.WebUtility]::HtmlEncode([string]$Metadata.CaseId)
+        $caseName = [Net.WebUtility]::HtmlEncode([string]$Metadata.CaseName)
         $hostName = [Net.WebUtility]::HtmlEncode([string]$Metadata.Host)
-        $writer.WriteLine("<h1>Caso $caseId</h1><p>$hostName · $($Metadata.Platform) · $($Metadata.Status) · $($Metadata.EventCount) evento(s)</p>")
+        $writer.WriteLine("<h1>$caseName</h1><p>$hostName · $($Metadata.Platform) · $($Metadata.Status) · $($Metadata.EventCount) evento(s)</p>")
         $writer.WriteLine('<h2>Etapas da coleta</h2><table><tr><th>Etapa</th><th>Fonte</th><th>Estado</th><th>Detalhe</th></tr>')
         foreach ($step in $Metadata.Steps) {
             $writer.Write('<tr>')
@@ -193,6 +193,8 @@ function Invoke-ForensicCollection {
     Perfil do caso.
     .PARAMETER CaseId
     Identificador sem separadores de caminho.
+    .PARAMETER CaseName
+    Nome exibido no relatório e no manifesto.
     .PARAMETER Examiner
     Nome do examinador.
     .PARAMETER Notes
@@ -219,6 +221,7 @@ function Invoke-ForensicCollection {
         [Parameter(Mandatory)][ValidateSet('Windows','Ubuntu')][string]$Platform,
         [Parameter(Mandatory)][ValidateSet('Full','Access','Persistence')][string]$Profile,
         [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')][string]$CaseId,
+        [string]$CaseName,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Examiner,
         [string]$Notes,
         [Parameter(Mandatory)][psobject]$Range,
@@ -255,8 +258,9 @@ function Invoke-ForensicCollection {
     $log = Join-Path $manifest 'collection.log'
     $casePath = Join-Path $manifest 'case.json'
     $hashPath = Join-Path $manifest 'SHA256SUMS.txt'
+    if ([string]::IsNullOrWhiteSpace($CaseName)) { $CaseName = $CaseId }
     $metadata = [ordered]@{
-        CaseId = $CaseId; Examiner = $Examiner; Notes = $Notes; Platform = $Platform; Profile = $Profile
+        CaseId = $CaseId; CaseName = $CaseName; Examiner = $Examiner; Notes = $Notes; Platform = $Platform; Profile = $Profile
         Host = $hostName; OS = [Environment]::OSVersion.VersionString; TimeZone = [TimeZoneInfo]::Local.Id
         Privilege = $Privilege; StartedUtc = [datetime]::UtcNow.ToString('o'); EndedUtc = $null
         RequestedStartUtc = $Range.Start.ToUniversalTime().ToString('o')

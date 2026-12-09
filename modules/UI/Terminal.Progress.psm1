@@ -40,21 +40,24 @@ function Format-LogHarvestBar {
     Progresso de zero a cem, ou -1 quando o total é desconhecido.
     .PARAMETER Unicode
     Usa blocos Unicode.
+    .PARAMETER Width
+    Colunas reservadas ao preenchimento da barra.
     .EXAMPLE
     Format-LogHarvestBar -Percent 63 -Unicode
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateRange(-1,100)][int]$Percent,
-        [switch]$Unicode
+        [switch]$Unicode,
+        [ValidateRange(28,55)][int]$Width = 28
     )
 
     $fill = '#'
     $track = '.'
     if ($Unicode) { $fill = '█'; $track = '░' }
-    if ($Percent -lt 0) { return '[' + ($track * 28) + ']   --' }
-    $filled = [int][math]::Floor(28 * $Percent / 100)
-    '[' + ($fill * $filled) + ($track * (28 - $filled)) + ('] {0,3}%' -f $Percent)
+    if ($Percent -lt 0) { return '[' + ($track * $Width) + ']   --' }
+    $filled = [int][math]::Floor($Width * $Percent / 100)
+    '[' + ($fill * $filled) + ($track * ($Width - $filled)) + ('] {0,3}%' -f $Percent)
 }
 
 function Update-LogHarvestProgress {
@@ -90,6 +93,10 @@ function Update-LogHarvestProgress {
     $item.Phase = $Phase
     $item.Count = $Count
     $view = $Session.View
+    Update-TerminalViewSize -View $view
+    $width = $view.ContentWidth
+    $barWidth = 28 + [int][math]::Floor(($width - 62) / 2)
+    $nameWidth = [math]::Min(43,30 + [int][math]::Floor(($width - 62) / 4))
     $elapsed = $Session.Timer.Elapsed
     if ($view.Interactive -and $Phase -eq 'Reading' -and $Session.Timer.ElapsedMilliseconds - $Session.LastDraw -lt 450) { return }
     if (-not $view.Interactive -and $Phase -in 'Reading','Exporting') { return }
@@ -118,10 +125,10 @@ function Update-LogHarvestProgress {
     $culture = [cultureinfo]::GetCultureInfo('pt-BR')
     $displayCount = $Count.ToString('N0',$culture)
     $lines = @(
-        @{ Text = (Format-TerminalText $header -Width 66); Color = 'Cyan' }
+        @{ Text = (Format-TerminalText $header -Width ($width + 4)); Color = 'Cyan' }
         ''
-        'Geral  ' + (Format-LogHarvestBar -Percent $general -Unicode:$view.Unicode)
-        'Atual  ' + (Format-LogHarvestBar -Percent $SubPercent -Unicode:$view.Unicode) + "   $displayCount $countLabel"
+        'Geral  ' + (Format-LogHarvestBar -Percent $general -Unicode:$view.Unicode -Width $barWidth)
+        'Atual  ' + (Format-LogHarvestBar -Percent $SubPercent -Unicode:$view.Unicode -Width $barWidth) + "   $displayCount $countLabel"
         ''
         $first = [math]::Max(0,$Index - 3)
         $last = [math]::Min($total,$first + 7)
@@ -141,7 +148,7 @@ function Update-LogHarvestProgress {
                 'Exporting' { $mark = $lead; $status = 'exportando'; $color = 'Cyan' }
                 { $_ -in 'Starting','Reading' } { $mark = $lead; $status = 'em andamento'; $color = 'Cyan' }
             }
-            $label = Format-TerminalText $entry.Name -Width 30
+            $label = Format-TerminalText $entry.Name -Width $nameWidth
             @{ Text = "$mark $label ... $status"; Color = $color }
         }
         ''

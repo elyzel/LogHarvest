@@ -126,6 +126,7 @@ function Read-LogHarvestSelection {
     $action = 'Back'
     try {
         while ($true) {
+            Update-TerminalViewSize -View $view
             $pageSize = $Options.Count
             if ($view.Interactive) {
                 $pageSize = [math]::Max(4,[math]::Min(10,$view.Height - 13))
@@ -207,4 +208,71 @@ function Read-LogHarvestSelection {
     }
 }
 
-Export-ModuleMember -Function Open-LogHarvestWelcome,Read-LogHarvestSelection
+function Read-LogHarvestChoice {
+    <#
+    .SYNOPSIS
+    Lê uma escolha por setas e Enter ou pelo número da opção.
+    .PARAMETER Title
+    Título da etapa.
+    .PARAMETER Options
+    Opções com Label, Value, Detail e Available.
+    .PARAMETER Ascii
+    Usa molduras ASCII.
+    .EXAMPLE
+    Read-LogHarvestChoice -Title 'Período' -Options @(Get-PeriodOption)
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Title,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][object[]]$Options,
+        [switch]$Ascii
+    )
+
+    $available = @(for ($index = 0; $index -lt $Options.Count; $index++) {
+        if ($Options[$index].Available) { $index }
+    })
+    if ($available.Count -eq 0) {
+        Write-Host 'Nenhuma opção disponível.' -ForegroundColor Yellow
+        return
+    }
+
+    $view = New-TerminalView -Ascii:$Ascii
+    $position = 0
+    $message = ''
+    try {
+        while ($true) {
+            $focus = $available[$position]
+            Show-LogHarvestChoiceFrame -View $view -Title $Title -Options $Options -Focus $focus -Message $message
+            $message = ''
+            if ($view.Interactive) {
+                try { $key = Read-TerminalKeystroke }
+                catch [InvalidOperationException] {
+                    Close-TerminalView -View $view
+                    $view.Interactive = $false
+                    $view.Unicode = $false
+                    continue
+                }
+
+                switch ($key.Key) {
+                    'UpArrow'   { $position = ($position + $available.Count - 1) % $available.Count }
+                    'DownArrow' { $position = ($position + 1) % $available.Count }
+                    'Enter'     { return $Options[$focus].Value }
+                    'Escape'    { return }
+                }
+            }
+            else {
+                $answer = Read-Host 'Escolha uma opção'
+                if ($null -eq $answer -or $answer.Trim() -eq 'S') { return }
+                $number = 0
+                if ([int]::TryParse($answer,[ref]$number) -and $number -ge 1 -and $number -le $Options.Count) {
+                    if ($Options[$number - 1].Available) { return $Options[$number - 1].Value }
+                    $message = 'Essa opção está indisponível.'
+                }
+                else { $message = 'Informe um número da lista ou S para sair.' }
+            }
+        }
+    }
+    finally { Close-TerminalView -View $view }
+}
+
+Export-ModuleMember -Function Open-LogHarvestWelcome,Read-LogHarvestSelection,Read-LogHarvestChoice

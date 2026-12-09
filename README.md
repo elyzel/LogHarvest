@@ -17,13 +17,13 @@ Na pasta do projeto, execute:
 .\WinLogExtractor.ps1
 ```
 
-Pressione **Enter** na abertura do LogHarvest. A tela exibe o host, o sistema operacional, a versão do PowerShell e o nível de privilégio da sessão.
+Pressione **Enter** na abertura do LogHarvest. A tela exibe o host, o sistema operacional, a versão do PowerShell e o nível de privilégio da sessão. A abertura, os menus e o progresso se alargam conforme o terminal, até 118 colunas nas molduras.
 
 - **Extração Específica** permite marcar um ou mais canais. Use **↑/↓** para navegar, **Espaço** para marcar, **A** para marcar todos os disponíveis, **N** para limpar, **Enter** para confirmar e **B** para voltar. Os canais sem acesso aparecem em cinza com o motivo. Em terminais sem leitura direta de teclas, use os números da lista para marcar e desmarcar.
 - **Extração Completa** consulta os canais ativos e reúne os eventos em um arquivo, com o canal de origem na coluna `LogName`.
 - **Análise Forense** reúne as evidências e gera o pacote do caso.
 
-Escolha o período e o formato, revise o resumo e confirme com **S**. No período personalizado, informe as datas e horas locais em `dd/MM/yyyy HH:mm`. A extração específica gera um arquivo por fonte. O painel mostra a contagem de eventos, o tempo decorrido e as fontes concluídas, em andamento ou aguardando. O percentual da fonte atual fica em aberto quando o Windows não informa o total de eventos da consulta.
+Os menus de modo, período, formato e perfil forense usam as mesmas setas e Enter. Em um terminal sem leitura de teclas, selecione pelo número exibido. Escolha o período e o formato. Nos três modos, digite o caminho completo onde quer exportar ou pressione **Enter** para salvar em `output`. Revise o resumo e confirme com **S**. No período personalizado, informe as datas e horas locais em `dd/MM/yyyy HH:mm`. A extração específica gera um arquivo por fonte. O painel mostra a contagem de eventos, o tempo decorrido e as fontes concluídas, em andamento ou aguardando. O percentual da fonte atual fica em aberto quando o Windows não informa o total de eventos da consulta.
 
 ## Modo automático
 
@@ -104,10 +104,10 @@ O filtro nativo do EVTX segue a sintaxe XPath do Windows Event Log. [Microsoft L
 
 No Windows, abra `Abrir-WinLogExtractor.bat` e pressione Enter e selecione **Análise Forense** no menu de modos. No Ubuntu, abra um terminal na pasta do projeto com PowerShell 7 instalado e execute `pwsh -NoProfile -File ./LogHarvest.ps1`. A coleta ocorre no computador onde o processo é executado.
 
-Escolha o perfil, informe o ID do caso, o examinador, o período e o destino. **Completo** combina os perfis. **Acesso e autenticação** prioriza sessões, contas e logs de acesso. **Persistência e execução** prioriza processos, serviços, tarefas, registros de execução e mecanismos de inicialização. Se o sistema restringir alguma fonte, o manifesto registra a coleta como parcial e indica o que faltou.
+Escolha o perfil, informe um nome como **Caso 123**, o examinador, o período e o caminho completo de exportação. Pressione Enter no destino para usar `output`. O manifesto e o relatório mantêm o nome original, e o nome da pasta usa uma versão adequada ao sistema de arquivos. **Completo** combina os perfis. **Acesso e autenticação** prioriza sessões, contas e logs de acesso. **Persistência e execução** prioriza processos, serviços, tarefas, registros de execução e mecanismos de inicialização. Se o sistema restringir alguma fonte, o manifesto registra a coleta como parcial e indica o que faltou.
 
 ```powershell
-.\LogHarvest.ps1 -Platform Windows -Mode Forensic -Profile Access -CaseId INC-001 -Examiner 'Ana' -Period Last7Days -NoMenu
+.\LogHarvest.ps1 -Platform Windows -Mode Forensic -Profile Access -CaseName 'Caso 123' -Examiner 'Ana' -Period Last7Days -NoMenu
 ```
 
 ```bash

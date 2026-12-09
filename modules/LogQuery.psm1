@@ -1,0 +1,234 @@
+﻿Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$script:LevelNumbers = @{ Critical = 1; Error = 2; Warning = 3; Information = 4; Verbose = 5 }
+$script:LevelLabels = @{ 0 = 'Sempre'; 1 = 'Crítico'; 2 = 'Erro'; 3 = 'Aviso'; 4 = 'Informação'; 5 = 'Detalhado' }
+
+function Get-EventLevelNumber {
+    <#
+    .SYNOPSIS
+    Converte seletores de nível em códigos do Windows.
+    .PARAMETER Level
+    Níveis aceitos na linha de comando.
+    .EXAMPLE
+    Get-EventLevelNumber -Level Error, Warning
+    #>
+    [CmdletBinding()]
+    param(
+        [ValidateSet('Critical', 'Error', 'Warning', 'Information', 'Verbose')]
+        [string[]]$Level
+    )
+
+    foreach ($name in $Level) { $script:LevelNumbers[$name] }
+}
+
+function Get-LogAvailability {
+    <#
+    .SYNOPSIS
+    Identifica se um canal existe, está habilitado e pode ser listado.
+    .PARAMETER LogName
+    Nome literal do canal ou * para representar todos os logs.
+    .EXAMPLE
+    Get-LogAvailability -LogName System
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogName)
+
+    $result = [pscustomobject]@{ Available = $true; Detail = ''; Oldest = $false; AccessDenied = $false }
+    if ($LogName -eq '*') { return $result }
+
+    $channel = $null
+    try {
+        $channel = Get-WinEvent -ListLog $LogName
+        if (-not $channel.IsEnabled) {
+            $result.Available = $false
+            $result.Detail = 'canal desabilitado'
+        }
+        $result.Oldest = $channel.LogType -in 'Analytical', 'Debug'
+    }
+    catch {
+        $result.Available = $false
+        # O Windows PowerShell 5.1 encapsula a exceção de acesso.
+        if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) {
+            $result.AccessDenied = $true
+            $result.Detail = 'acesso negado'
+        }
+        elseif ($_.FullyQualifiedErrorId -like 'NoMatchingLogsFound,*') {
+            $result.Detail = 'canal inexistente'
+        }
+        else { throw }
+    }
+    finally {
+        if ($null -ne $channel) { $channel.Dispose() }
+    }
+    return $result
+}
+
+function Invoke-LogQuery {
+    <#
+    .SYNOPSIS
+    Consulta eventos no Windows e devolve registros normalizados.
+    .PARAMETER LogName
+    Nome do canal ou * para consultar os canais ativos com registros.
+    .PARAMETER Start
+    Limite inferior do intervalo.
+    .PARAMETER End
+    Limite superior do intervalo.
+    .PARAMETER Id
+    IDs de evento aceitos.
+    .PARAMETER Level
+    Códigos de nível aceitos.
+    .PARAMETER MaxEvents
+    Limite de eventos no resultado, com zero para ausência de limite.
+    .PARAMETER Silent
+    Oculta o progresso.
+    .PARAMETER SkipDetails
+    Lê apenas metadados para preservar os eventos nativos na exportação EVTX.
+    .EXAMPLE
+    Invoke-LogQuery -LogName System -Start (Get-Date).AddHours(-1) -End (Get-Date) -MaxEvents 20
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogName,
+        [Parameter(Mandatory)][datetime]$Start,
+        [Parameter(Mandatory)][ValidateScript({ $_.Year -ge 1601 })][datetime]$End,
+        [ValidateRange(0, 65535)][int[]]$Id,
+        [ValidateRange(1, 5)][int[]]$Level,
+        [ValidateRange(0, 2147483647)][int]$MaxEvents,
+        [switch]$Silent,
+        [switch]$SkipDetails
+    )
+
+    if ($Start -gt $End) { throw 'A data inicial deve ser anterior à data final.' }
+    $warningAction = 'Continue'
+    if ($Silent) { $warningAction = 'SilentlyContinue' }
+    $allLogs = $LogName -eq '*'
+    $channels = [Collections.Generic.List[object]]::new()
+    if ($allLogs) {
+        # Alguns canais recusam a leitura da configuração para usuários sem elevação.
+        $listErrors = @()
+        Get-WinEvent -ListLog '*' -Force -ErrorAction SilentlyContinue -ErrorVariable listErrors | ForEach-Object {
+            try {
+                if ($_.IsEnabled -and $_.RecordCount -gt 0) {
+                    $channels.Add(@{ Name = $_.LogName; Oldest = ($_.LogType -in 'Analytical', 'Debug') })
+                }
+            }
+            finally { $_.Dispose() }
+        }
+        if ($listErrors.Count -gt 0) {
+            Write-Warning "$($listErrors.Count) canal(is) ignorado(s) por falha ao ler a configuração. Use -Verbose para ver os detalhes." -WarningAction $warningAction
+            foreach ($failure in $listErrors) { Write-Verbose $failure.Exception.Message }
+        }
+    }
+    else {
+        $status = Get-LogAvailability -LogName $LogName
+        if (-not $status.Available) { throw "Canal '$LogName' indisponível ($($status.Detail))." }
+        $channels.Add(@{ Name = $LogName; Oldest = $status.Oldest })
+    }
+
+    $events = [Collections.Generic.List[object]]::new()
+    $sidCache = @{
+        'S-1-5-18' = 'NT AUTHORITY\SYSTEM'
+        'S-1-5-19' = 'NT AUTHORITY\LOCAL SERVICE'
+        'S-1-5-20' = 'NT AUTHORITY\NETWORK SERVICE'
+    }
+    $localAccountsLoaded = $false
+    $channelIndex = 0
+    try {
+        foreach ($channel in $channels) {
+            $channelIndex++
+            $processed = 0
+            $activity = 'Consultando eventos do Windows'
+            if (-not $Silent) {
+                Write-Progress -Activity $activity -Status $channel.Name -PercentComplete ([int](100 * ($channelIndex - 1) / $channels.Count))
+            }
+
+            $filter = @{ LogName = $channel.Name; StartTime = $Start; EndTime = $End }
+            if ($null -ne $Id -and $Id.Count -gt 0) { $filter.Id = $Id }
+            if ($Level) { $filter.Level = $Level }
+
+            $query = @{ FilterHashtable = $filter; Oldest = $channel.Oldest }
+            if ($MaxEvents -gt 0 -and -not $channel.Oldest) { $query.MaxEvents = $MaxEvents }
+
+            try {
+                Get-WinEvent @query | ForEach-Object {
+                    $event = $_
+                    try {
+                        $processed++
+                        if (-not $Silent -and ($processed % 200) -eq 0) {
+                            Write-Progress -Activity $activity -Status "$($channel.Name) - $processed eventos lidos"
+                        }
+                        $entry = [ordered]@{
+                            TimeCreated = $event.TimeCreated
+                            Id = $event.Id
+                            Level = $null
+                            LevelDisplayName = $null
+                            ProviderName = $event.ProviderName
+                            LogName = $event.LogName
+                            MachineName = $event.MachineName
+                            UserId = $null
+                            Message = $null
+                            RecordId = $event.RecordId
+                        }
+                        if (-not $SkipDetails) {
+                            if ($null -ne $event.Level) {
+                                $entry.Level = $script:LevelLabels[[int]$event.Level]
+                                if (-not $entry.Level) { $entry.Level = "Nível $($event.Level)" }
+                            }
+                            try { $entry.LevelDisplayName = $event.LevelDisplayName }
+                            catch [System.Diagnostics.Eventing.Reader.EventLogException] { Write-Verbose 'Nome de nível indisponível.' }
+
+                            $sid = $event.UserId
+                            if ($null -ne $sid) {
+                                if (-not $localAccountsLoaded -and -not $sidCache.ContainsKey($sid.Value)) {
+                                    $localAccountsLoaded = $true
+                                    # Consulta apenas a base local. SIDs de domínio ficam no formato original.
+                                    foreach ($class in 'Win32_UserAccount', 'Win32_Group') {
+                                        try {
+                                            Get-CimInstance -ClassName $class -Filter 'LocalAccount = TRUE' -Property SID, Name, Domain | ForEach-Object {
+                                                $sidCache[$_.SID] = '{0}\{1}' -f $_.Domain, $_.Name
+                                            }
+                                        }
+                                        catch [System.Management.Automation.PipelineStoppedException] { throw }
+                                        catch { Write-Verbose "Não foi possível consultar as contas locais: $($_.Exception.Message)" }
+                                    }
+                                }
+                                $entry.UserId = $sid.Value
+                                if ($sidCache.ContainsKey($sid.Value)) { $entry.UserId = $sidCache[$sid.Value] }
+                            }
+
+                            try { $entry.Message = $event.FormatDescription() }
+                            catch [System.Diagnostics.Eventing.Reader.EventLogException] { Write-Verbose 'Descrição do provedor indisponível.' }
+                        }
+                        $events.Add([pscustomobject]$entry)
+                    }
+                    finally { $event.Dispose() }
+                }
+            }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch {
+                if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') {
+                    $detail = $_.Exception.Message
+                    if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $detail = 'acesso negado' }
+                    elseif ($_.FullyQualifiedErrorId -like 'NoMatchingLogsFound,*') { $detail = 'canal inexistente ou removido' }
+                    $message = "Falha na consulta ao canal '$($channel.Name)' ($detail)."
+                    if (-not $allLogs) { throw [InvalidOperationException]::new($message, $_.Exception) }
+                    Write-Warning $message -WarningAction $warningAction
+                }
+            }
+
+            # Mantém o limite global sem descartar um canal só pela ordem da enumeração.
+            if ($MaxEvents -gt 0 -and $events.Count -gt $MaxEvents) {
+                $kept = @($events | Sort-Object -Property TimeCreated, RecordId -Descending | Select-Object -First $MaxEvents)
+                $events.Clear()
+                $events.AddRange($kept)
+            }
+        }
+        $events | Sort-Object -Property TimeCreated, RecordId -Descending
+    }
+    finally {
+        if (-not $Silent) { Write-Progress -Activity 'Consultando eventos do Windows' -Completed }
+    }
+}
+
+Export-ModuleMember -Function Get-EventLevelNumber, Get-LogAvailability, Invoke-LogQuery

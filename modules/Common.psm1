@@ -102,4 +102,45 @@ function Initialize-OutputDirectory {
     }
 }
 
-Export-ModuleMember -Function Test-IsAdmin, Write-ToolLog, Initialize-OutputDirectory
+function Start-ElevatedExtraction {
+    <#
+    .SYNOPSIS
+    Relança a extração já confirmada com privilégios administrativos.
+    .PARAMETER ScriptPath
+    Caminho do ponto de entrada.
+    .PARAMETER Settings
+    Parâmetros da extração confirmada.
+    .EXAMPLE
+    Start-ElevatedExtraction -ScriptPath $scriptFile -Settings $selected
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ScriptPath,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][hashtable]$Settings
+    )
+
+    # Serializa os valores para preservar espaços, datas, aspas e listas. A
+    # linha de comando recebe apenas Base64, sem interpolar esses valores como código.
+    $serialized = [System.Management.Automation.PSSerializer]::Serialize(@{ Path = $ScriptPath; Args = $Settings })
+    $payload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($serialized))
+    $command = @"
+`$request = [System.Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$payload')))
+`$arguments = `$request.Args
+& `$request.Path @arguments
+exit `$LASTEXITCODE
+"@
+    # As variáveis do comando acima pertencem ao processo filho.
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    try {
+        Start-Process -FilePath $powershell -Verb RunAs -ArgumentList '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-EncodedCommand', $encoded
+    }
+    catch [System.ComponentModel.Win32Exception] {
+        if ($_.Exception.NativeErrorCode -eq 1223) {
+            throw [InvalidOperationException]::new('A elevação foi cancelada.', $_.Exception)
+        }
+        throw
+    }
+}
+
+Export-ModuleMember -Function Test-IsAdmin, Write-ToolLog, Initialize-OutputDirectory, Start-ElevatedExtraction

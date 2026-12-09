@@ -1,0 +1,169 @@
+﻿Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'Terminal.Render.psm1')
+
+function New-LogHarvestProgress {
+    <#
+    .SYNOPSIS
+    Inicializa o painel de progresso de uma extração.
+    .PARAMETER Names
+    Fontes que serão processadas, na ordem de extração.
+    .PARAMETER Ascii
+    Usa tema ASCII.
+    .PARAMETER Unit
+    Unidade da etapa e da contagem, logs ou etapas.
+    .EXAMPLE
+    New-LogHarvestProgress -Names Sistema,Aplicação
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string[]]$Names,
+        [switch]$Ascii,
+        [ValidateSet('logs','etapas')][string]$Unit = 'logs'
+    )
+
+    $items = foreach ($name in $Names) { @{ Name = $name; Phase = 'Waiting'; Count = 0 } }
+    @{
+        View = New-TerminalView -Ascii:$Ascii
+        Timer = [Diagnostics.Stopwatch]::StartNew()
+        Items = @($items)
+        LastDraw = -500
+        Unit = $Unit
+    }
+}
+
+function Format-LogHarvestBar {
+    <#
+    .SYNOPSIS
+    Desenha uma barra numérica ou exibe total indeterminado.
+    .PARAMETER Percent
+    Progresso de zero a cem, ou -1 quando o total é desconhecido.
+    .PARAMETER Unicode
+    Usa blocos Unicode.
+    .EXAMPLE
+    Format-LogHarvestBar -Percent 63 -Unicode
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateRange(-1,100)][int]$Percent,
+        [switch]$Unicode
+    )
+
+    $fill = '#'
+    $track = '.'
+    if ($Unicode) { $fill = '█'; $track = '░' }
+    if ($Percent -lt 0) { return '[' + ($track * 28) + ']   --' }
+    $filled = [int][math]::Floor(28 * $Percent / 100)
+    '[' + ($fill * $filled) + ($track * (28 - $filled)) + ('] {0,3}%' -f $Percent)
+}
+
+function Update-LogHarvestProgress {
+    <#
+    .SYNOPSIS
+    Atualiza a fase e as contagens do painel.
+    .PARAMETER Session
+    Estado do painel.
+    .PARAMETER Index
+    Índice base zero da fonte em andamento.
+    .PARAMETER Phase
+    Fase atual da fonte.
+    .PARAMETER Count
+    Eventos lidos até agora ou exportados ao concluir.
+    .PARAMETER Detail
+    Identificação do canal nativo em andamento.
+    .PARAMETER SubPercent
+    Percentual por subcanais quando a consulta retorna esse total.
+    .EXAMPLE
+    Update-LogHarvestProgress -Session $progress -Index 0 -Phase Reading -Count 240
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Session,
+        [Parameter(Mandatory)][ValidateRange(0,2147483647)][int]$Index,
+        [Parameter(Mandatory)][ValidateSet('Starting','Reading','Exporting','Done','Failed')][string]$Phase,
+        [ValidateRange(0,2147483647)][int]$Count,
+        [string]$Detail,
+        [ValidateRange(-1,100)][int]$SubPercent = -1
+    )
+
+    $item = $Session.Items[$Index]
+    $item.Phase = $Phase
+    $item.Count = $Count
+    $view = $Session.View
+    $elapsed = $Session.Timer.Elapsed
+    if ($view.Interactive -and $Phase -eq 'Reading' -and $Session.Timer.ElapsedMilliseconds - $Session.LastDraw -lt 450) { return }
+    if (-not $view.Interactive -and $Phase -in 'Reading','Exporting') { return }
+
+    $Session.LastDraw = $Session.Timer.ElapsedMilliseconds
+    $total = $Session.Items.Count
+    $completed = @($Session.Items | Where-Object { $_.Phase -in 'Done','Failed' }).Count
+    $unitFraction = 0
+    if ($Phase -eq 'Done' -or $Phase -eq 'Failed') { $SubPercent = 100 }
+    elseif ($SubPercent -gt 0) { $unitFraction = $SubPercent / 100 }
+    $general = [int][math]::Floor(100 * ($completed + $unitFraction) / $total)
+    $remaining = '—'
+    if (-not $view.Unicode) { $remaining = '--' }
+    if ($completed -gt 0) {
+        $seconds = $elapsed.TotalSeconds * ($total - $completed) / $completed
+        $remaining = '~' + ([timespan]::FromSeconds($seconds)).ToString('mm\:ss')
+    }
+    $lead = '>'
+    if ($view.Unicode) { $lead = '▶' }
+    $countLabel = 'eventos'
+    $activity = 'Extraindo'
+    if ($Session.Unit -eq 'etapas') { $countLabel = 'itens'; $activity = 'Coletando' }
+    $header = "$lead $activity $($Index + 1) de $total $($Session.Unit) · $($item.Name)"
+    if ($Detail -and $Detail -ne $item.Name) { $header += " / $Detail" }
+
+    $culture = [cultureinfo]::GetCultureInfo('pt-BR')
+    $displayCount = $Count.ToString('N0',$culture)
+    $lines = @(
+        @{ Text = (Format-TerminalText $header -Width 66); Color = 'Cyan' }
+        ''
+        'Geral  ' + (Format-LogHarvestBar -Percent $general -Unicode:$view.Unicode)
+        'Atual  ' + (Format-LogHarvestBar -Percent $SubPercent -Unicode:$view.Unicode) + "   $displayCount $countLabel"
+        ''
+        $first = [math]::Max(0,$Index - 3)
+        $last = [math]::Min($total,$first + 7)
+        for ($row = $first; $row -lt $last; $row++) {
+            $entry = $Session.Items[$row]
+            $color = 'DarkGray'
+            $mark = '.'
+            $status = 'aguardando'
+            switch ($entry.Phase) {
+                'Done' {
+                    $mark = '+'
+                    if ($view.Unicode) { $mark = '✔' }
+                    $status = $entry.Count.ToString('N0',$culture) + (' ' + $countLabel)
+                    $color = 'Green'
+                }
+                'Failed' { $mark = '!'; $status = 'falhou'; $color = 'Yellow' }
+                'Exporting' { $mark = $lead; $status = 'exportando'; $color = 'Cyan' }
+                { $_ -in 'Starting','Reading' } { $mark = $lead; $status = 'em andamento'; $color = 'Cyan' }
+            }
+            $label = Format-TerminalText $entry.Name -Width 30
+            @{ Text = "$mark $label ... $status"; Color = $color }
+        }
+        ''
+        "Decorrido $($elapsed.ToString('mm\:ss')) · Restante $remaining · Ctrl+C cancela"
+    )
+    Write-TerminalScreen -View $view -Lines $lines
+}
+
+function Close-LogHarvestProgress {
+    <#
+    .SYNOPSIS
+    Encerra o relógio do painel e restaura o cursor.
+    .PARAMETER Session
+    Estado do painel.
+    .EXAMPLE
+    Close-LogHarvestProgress -Session $progress
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$Session)
+
+    $Session.Timer.Stop()
+    Close-TerminalView -View $Session.View
+}
+
+Export-ModuleMember -Function New-LogHarvestProgress,Update-LogHarvestProgress,Close-LogHarvestProgress

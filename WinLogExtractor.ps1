@@ -3,7 +3,7 @@
 .SYNOPSIS
 Consulta e exporta eventos dos logs locais do Windows.
 .PARAMETER LogType
-Chave do catálogo, como System, Application ou All.
+Uma ou mais chaves do catálogo, como System,Application. Use All sozinho.
 .PARAMETER Period
 Preset de período. Use Custom com -Start e -End.
 .PARAMETER Start
@@ -20,6 +20,8 @@ Pasta local de saída. O padrão é output ao lado do script.
 Limite de eventos. Zero, o padrão, exporta todos os correspondentes.
 .PARAMETER NoMenu
 Executa sem interação. Exige log e período. O formato padrão é CSV.
+.PARAMETER Ascii
+Usa o tema ASCII para as telas do terminal.
 .PARAMETER Silent
 Suprime mensagens de andamento e conclusão. Perguntas interativas e erros continuam visíveis.
 .EXAMPLE
@@ -29,7 +31,7 @@ Suprime mensagens de andamento e conclusão. Perguntas interativas e erros conti
 #>
 [CmdletBinding()]
 param(
-    [ValidateNotNullOrEmpty()][string]$LogType,
+    [ValidateNotNullOrEmpty()][string[]]$LogType,
     [ValidateSet('LastHour', 'Last6Hours', 'Last24Hours', 'Today', 'Yesterday', 'Last7Days', 'Last30Days', 'Last90Days', 'Custom')]
     [string]$Period,
     [datetime]$Start,
@@ -39,60 +41,20 @@ param(
     [ValidateNotNullOrEmpty()][string]$OutputPath,
     [ValidateRange(0, 2147483647)][int]$MaxEvents,
     [switch]$NoMenu,
-    [switch]$Silent
+    [switch]$Silent,
+    [switch]$Ascii
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Start-ElevatedExtraction {
-    <#
-    .SYNOPSIS
-    Relança a extração já confirmada com privilégios administrativos.
-    .PARAMETER ScriptPath
-    Caminho do ponto de entrada.
-    .PARAMETER Settings
-    Parâmetros da extração confirmada.
-    .EXAMPLE
-    Start-ElevatedExtraction -ScriptPath $scriptFile -Settings $selected
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ScriptPath,
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][hashtable]$Settings
-    )
-
-    # Serializa os valores para preservar espaços, datas, aspas e listas. A
-    # linha de comando recebe apenas Base64, sem interpolar esses valores como código.
-    $serialized = [System.Management.Automation.PSSerializer]::Serialize(@{ Path = $ScriptPath; Args = $Settings })
-    $payload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($serialized))
-    $command = @"
-`$request = [System.Management.Automation.PSSerializer]::Deserialize([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$payload')))
-`$arguments = `$request.Args
-& `$request.Path @arguments
-exit `$LASTEXITCODE
-"@
-    # As variáveis do comando acima pertencem ao processo filho.
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    try {
-        Start-Process -FilePath $powershell -Verb RunAs -ArgumentList '-NoProfile', '-ExecutionPolicy', 'RemoteSigned', '-EncodedCommand', $encoded
-    }
-    catch [System.ComponentModel.Win32Exception] {
-        if ($_.Exception.NativeErrorCode -eq 1223) {
-            throw [InvalidOperationException]::new('A elevação foi cancelada.', $_.Exception)
-        }
-        throw
-    }
-}
 
 $timer = [Diagnostics.Stopwatch]::new()
 $logPath = Join-Path $PSScriptRoot 'output\WinLogExtractor.log'
 $scriptPath = $PSCommandPath
 $exitCode = 0
 try {
-    foreach ($module in 'Common', 'UI', 'TimeRange', 'LogQuery', 'Exporter') {
-        Import-Module (Join-Path $PSScriptRoot "modules\$module.psm1")
+    foreach ($module in 'Common', 'UI', 'TimeRange', 'LogQuery', 'Extraction', 'UI/Terminal.Input') {
+        Import-Module (Join-Path (Join-Path $PSScriptRoot 'modules') "$module.psm1")
     }
 
     if (-not $OutputPath) { $OutputPath = Join-Path $PSScriptRoot 'output' }
@@ -109,7 +71,11 @@ try {
     }
     if ($catalogByKey.Count -eq 0) { throw 'O catálogo de logs está vazio.' }
 
-    $chosenLogType = $LogType
+    $chosenLogTypes = @()
+    if ($LogType) {
+        $uniqueKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $chosenLogTypes = @(foreach ($key in $LogType) { if ($uniqueKeys.Add($key)) { $key } })
+    }
     $chosenPeriod = $Period
     $chosenFormat = $Format
     $givenDates = @{}
@@ -120,44 +86,84 @@ try {
         if ($chosenPeriod -and $chosenPeriod -ne 'Custom') { throw 'Use -Start e -End com -Period Custom ou sem -Period.' }
         $chosenPeriod = 'Custom'
     }
-    if ($NoMenu -and (-not $chosenLogType -or -not $chosenPeriod -or ($chosenPeriod -eq 'Custom' -and $givenDates.Count -ne 2))) {
+    if ($NoMenu -and ($chosenLogTypes.Count -eq 0 -or -not $chosenPeriod -or ($chosenPeriod -eq 'Custom' -and $givenDates.Count -ne 2))) {
         throw 'Use -LogType e -Period, ou -LogType com -Start e -End, para executar com -NoMenu.'
     }
-    if ($chosenLogType -and -not $catalogByKey.ContainsKey($chosenLogType)) {
-        throw "Tipo de log '$chosenLogType' desconhecido. Opções: $($catalog.Key -join ', ')."
+    foreach ($key in $chosenLogTypes) {
+        if (-not $catalogByKey.ContainsKey($key)) {
+            throw "Tipo de log '$key' desconhecido. Opções: $($catalog.Key -join ', ')."
+        }
     }
 
     $culture = [cultureinfo]::GetCultureInfo('pt-BR')
-    if (-not $NoMenu -and -not $Silent) { Show-Banner }
+    if (-not $NoMenu -and -not $Silent) {
+        $privilege = 'Usuário padrão'
+        if ($isAdmin) { $privilege = 'Administrador' }
+        if (-not (Open-LogHarvestWelcome -Platform Windows -Privilege $privilege -Ascii:$Ascii)) { exit 0 }
+    }
+    $previousSelection = @()
+    $modes = @(
+        @{ Label = 'Extração Específica'; Value = 'Specific'; Available = $true; Detail = 'Marcar um ou mais logs' }
+        @{ Label = 'Extração Completa'; Value = 'Complete'; Available = $true; Detail = 'Todos os logs ativos' }
+        @{ Label = 'Análise Forense'; Value = 'Forensic'; Available = $true; Detail = 'Pacote de evidências com manifesto e SHA-256' }
+    )
     do {
         $exitCode = 0
         $timer.Reset()
         try {
-            if (-not $chosenLogType) {
+            $mode = $null
+            while ($chosenLogTypes.Count -eq 0) {
+                $mode = Show-Menu -Title 'Modo de extração | Passo 2/7' -Options $modes
+                if (-not $mode -or $mode -eq 'Forensic') { break }
+                if ($mode -eq 'Complete') { $chosenLogTypes = @('All'); break }
+
                 $availability = @{}
-                $options = foreach ($entry in $catalog) {
+                $options = @(foreach ($entry in $catalog) {
+                    if ($entry.LogName -eq '*') { continue }
                     if (-not $availability.ContainsKey($entry.LogName)) {
                         $availability[$entry.LogName] = Get-LogAvailability -LogName $entry.LogName
                     }
                     $status = $availability[$entry.LogName]
                     $needsAdmin = $entry.RequerAdmin -and -not $isAdmin
-                    $available = $status.Available -or ($status.AccessDenied -and $needsAdmin)
-                    $detail = $entry.Descricao
-                    if (-not $available) { $detail += " (indisponível: $($status.Detail))" }
-                    elseif ($needsAdmin) { $detail += ' (requer administrador)' }
-                    @{ Label = $entry.Nome; Value = $entry.Key; Available = $available; Detail = $detail }
+                    $badge = ''
+                    if ($needsAdmin) { $badge = '[admin]' }
+                    elseif (-not $status.Available) { $badge = "[$($status.Detail)]" }
+                    $channel = $entry.LogName
+                    if ($entry.ContainsKey('Ids') -and $entry.Ids) { $channel += ' ' + ($entry.Ids -join '/') }
+                    @{ Label = $entry.Nome; Value = $entry.Key; Channel = $channel;
+                        Available = $status.Available -and -not $needsAdmin; Badge = $badge }
+                })
+                if ($options.Count -eq 0) {
+                    Write-Host 'O catálogo não tem canais individuais.' -ForegroundColor Yellow
+                    continue
                 }
-                $chosenLogType = Show-Menu -Title 'Tipo de log' -Options $options
-                if (-not $chosenLogType) { break }
+                $selection = Read-LogHarvestSelection -Options $options -Selected $previousSelection -Ascii:$Ascii
+                $previousSelection = $selection.Selected
+                if ($selection.Action -eq 'Quit') { break }
+                if ($selection.Action -eq 'Confirm') { $chosenLogTypes = $selection.Selected }
             }
-            $selectedLog = $catalogByKey[$chosenLogType]
-            $requiresElevation = $selectedLog.RequerAdmin -and -not $isAdmin
+            if ($mode -eq 'Forensic') {
+                $forensicArgs = @{ MaxEvents = $MaxEvents; Silent = $Silent; Ascii = $Ascii; SkipWelcome = $true }
+                if ($chosenPeriod) { $forensicArgs.Period = $chosenPeriod }
+                if ($PSBoundParameters.ContainsKey('OutputPath')) { $forensicArgs.OutputPath = $OutputPath }
+                & (Join-Path $PSScriptRoot 'LogHarvest.ps1') @forensicArgs @givenDates
+                $exitCode = $LASTEXITCODE
+                continue
+            }
+            if ($chosenLogTypes.Count -eq 0) { break }
+
+            $selectedLogs = @(foreach ($key in $chosenLogTypes) { $catalogByKey[$key] })
+            $includesAll = @($selectedLogs | Where-Object { $_.LogName -eq '*' }).Count -gt 0
+            if ($selectedLogs.Count -gt 1 -and $includesAll) { throw 'Use All sem combinar com outros tipos de log.' }
+            $requiresElevation = -not $isAdmin -and @($selectedLogs | Where-Object { $_.RequerAdmin }).Count -gt 0
             if ($requiresElevation -and $NoMenu) {
-                throw "Acesso negado a '$($selectedLog.Nome)'. Abra o PowerShell como administrador e repita o comando."
+                throw 'Uma fonte selecionada requer privilégios de administrador. Abra um PowerShell elevado e repita o comando.'
             }
             if (-not $requiresElevation) {
-                $status = Get-LogAvailability -LogName $selectedLog.LogName
-                if (-not $status.Available) { throw "Canal '$($selectedLog.LogName)' indisponível ($($status.Detail))." }
+                foreach ($selectedLog in $selectedLogs) {
+                    $status = Get-LogAvailability -LogName $selectedLog.LogName
+                    if (-not $status.Available) { throw "Canal '$($selectedLog.LogName)' indisponível ($($status.Detail))." }
+                }
             }
 
             if (-not $chosenPeriod) {
@@ -171,17 +177,17 @@ try {
                 if ($NoMenu) { $chosenFormat = 'csv' }
                 else {
                     $options = foreach ($name in 'csv', 'json', 'txt', 'html', 'evtx') {
-                        $available = $name -ne 'evtx' -or $selectedLog.LogName -ne '*'
+                        $available = $name -ne 'evtx' -or -not $includesAll
                         $detail = ''
-                        if (-not $available) { $detail = 'disponível apenas para um único canal' }
+                        if (-not $available) { $detail = 'disponível para fontes individuais' }
                         @{ Label = $name.ToUpperInvariant(); Value = $name; Available = $available; Detail = $detail }
                     }
                     $chosenFormat = Show-Menu -Title 'Formato' -Options $options
                     if (-not $chosenFormat) { break }
                 }
             }
-            if ($chosenFormat -eq 'evtx' -and $selectedLog.LogName -eq '*') {
-                throw 'EVTX está disponível apenas para um canal por vez.'
+            if ($chosenFormat -eq 'evtx' -and $includesAll) {
+                throw 'EVTX exige fontes individuais; All gera uma extração agregada.'
             }
             $destination = Initialize-OutputDirectory -Path $OutputPath
 
@@ -192,23 +198,23 @@ try {
                     $levelLabel = ($Level | ForEach-Object { $labels[$_] }) -join ', '
                 }
                 Write-Host "`nConfirme a extração" -ForegroundColor Cyan
-                Write-Host "Log       $($selectedLog.Nome)"
+                Write-Host "Logs      $($selectedLogs.Nome -join ', ')"
                 Write-Host "Período   $($range.Start.ToString('dd/MM/yyyy HH:mm', $culture)) até $($range.End.ToString('dd/MM/yyyy HH:mm', $culture))"
                 Write-Host "Níveis    $levelLabel"
                 Write-Host "Formato   $($chosenFormat.ToUpperInvariant())"
                 Write-Host "Destino   $destination"
-                if ($MaxEvents -gt 0) { Write-Host "Limite    $MaxEvents" }
+                if ($MaxEvents -gt 0) { Write-Host "Limite    $MaxEvents por fonte" }
                 if (-not (Read-Confirmation -Prompt 'Executar a extração?')) { continue }
                 if ($requiresElevation) {
                     Write-Host 'Este log requer privilégios de administrador.' -ForegroundColor Yellow
                     if (Read-Confirmation -Prompt 'Relançar o PowerShell como administrador?') {
                         $settings = @{
-                            LogType = $selectedLog.Key; Start = $range.Start; End = $range.End
+                            LogType = $chosenLogTypes; Start = $range.Start; End = $range.End
                             Format = $chosenFormat; OutputPath = $destination
-                            MaxEvents = $MaxEvents; NoMenu = $true; Silent = [bool]$Silent
+                            MaxEvents = $MaxEvents; NoMenu = $true; Silent = [bool]$Silent; Ascii = [bool]$Ascii
                         }
                         if ($Level) { $settings.Level = $Level }
-                        Write-ToolLog -Path $logPath -Level INFO -Message "Relançando com elevação para '$($selectedLog.Key)'."
+                        Write-ToolLog -Path $logPath -Level INFO -Message "Relançando com elevação para $($chosenLogTypes -join ', ')."
                         Start-ElevatedExtraction -ScriptPath $scriptPath -Settings $settings
                     }
                     continue
@@ -216,34 +222,26 @@ try {
             }
 
             $timer.Start()
-            $filters = @{}
-            if ($selectedLog.ContainsKey('Ids') -and @($selectedLog.Ids).Count -gt 0) { $filters.Id = [int[]]$selectedLog.Ids }
-            if ($Level) { $filters.Level = @(Get-EventLevelNumber -Level $Level) }
-            $query = @{ LogName = $selectedLog.LogName; Start = $range.Start; End = $range.End }
-            Write-ToolLog -Path $logPath -Level INFO -Message "Consultando '$($selectedLog.Key)' em $chosenFormat."
-            $queryWarnings = @()
-            try {
-                $events = @(Invoke-LogQuery @query @filters -MaxEvents $MaxEvents -Silent:$Silent -SkipDetails:($chosenFormat -eq 'evtx') -WarningVariable queryWarnings)
+            $result = Invoke-WindowsLogExport -Sources $selectedLogs -Range $range -Directory $destination `
+                -Format $chosenFormat -Level $Level -MaxEvents $MaxEvents -LogPath $logPath `
+                -TerminalProgress:(-not $NoMenu) -Ascii:$Ascii -Silent:$Silent
+            $timer.Stop()
+            if ($result.Errors.Count -gt 0) {
+                $exitCode = 1
+                foreach ($failure in $result.Errors) { Write-Host "Falha na extração. $failure" -ForegroundColor Red }
             }
-            finally {
-                foreach ($warning in $queryWarnings) {
-                    Write-ToolLog -Path $logPath -Level WARN -Message ([string]$warning)
+            if (-not $Silent) {
+                if (-not $NoMenu) { foreach ($notice in $result.Warnings) { Write-Warning $notice } }
+                if ($result.Files.Count -eq 0 -and $result.Errors.Count -eq 0) {
+                    Write-Host 'Nenhum evento encontrado para os filtros informados.' -ForegroundColor Yellow
+                }
+                elseif ($result.Files.Count -gt 0) {
+                    $elapsed = $timer.Elapsed.TotalSeconds.ToString('N2', $culture)
+                    Write-Host "$($result.Events) evento(s) exportado(s) em $elapsed s." -ForegroundColor Green
+                    foreach ($file in $result.Files) { Write-Host "Arquivo   $file" }
                 }
             }
-            if ($events.Count -eq 0) {
-                if (-not $Silent) { Write-Host 'Nenhum evento encontrado para os filtros informados.' -ForegroundColor Yellow }
-                Write-ToolLog -Path $logPath -Level INFO -Message 'Nenhum evento encontrado.'
-                continue
-            }
-
-            $file = Export-LogEvent @query @filters -Events $events -LogType $selectedLog.Key -Format $chosenFormat -Directory $destination
-            $timer.Stop()
-            $elapsed = $timer.Elapsed.TotalSeconds.ToString('N2', $culture)
-            if (-not $Silent) {
-                Write-Host "$($events.Count) evento(s) exportado(s) em $elapsed s." -ForegroundColor Green
-                Write-Host "Arquivo   $file"
-            }
-            Write-ToolLog -Path $logPath -Level INFO -Message "$($events.Count) evento(s) em $elapsed s. Arquivo: $file"
+            if ($result.Files.Count -eq 0) { continue }
             if (-not $NoMenu -and -not $Silent -and (Read-Confirmation -Prompt 'Abrir a pasta de destino?')) {
                 Invoke-Item -LiteralPath $destination
             }
@@ -257,7 +255,7 @@ try {
         finally {
             $timer.Stop()
             if (-not $NoMenu) {
-                $chosenLogType = $null
+                $chosenLogTypes = @()
                 $chosenPeriod = $null
                 $chosenFormat = $null
                 $givenDates = @{}

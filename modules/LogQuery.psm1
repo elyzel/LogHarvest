@@ -84,6 +84,10 @@ function Invoke-LogQuery {
     Oculta o progresso.
     .PARAMETER SkipDetails
     Lê apenas metadados para preservar os eventos nativos na exportação EVTX.
+    .PARAMETER IncludeLogonContext
+    Inclui conta e endereço de origem dos eventos de logon de Segurança.
+    .PARAMETER OnProgress
+    Recebe o canal atual, a quantidade de canais e a contagem de eventos lidos.
     .EXAMPLE
     Invoke-LogQuery -LogName System -Start (Get-Date).AddHours(-1) -End (Get-Date) -MaxEvents 20
     #>
@@ -96,7 +100,9 @@ function Invoke-LogQuery {
         [ValidateRange(1, 5)][int[]]$Level,
         [ValidateRange(0, 2147483647)][int]$MaxEvents,
         [switch]$Silent,
-        [switch]$SkipDetails
+        [switch]$SkipDetails,
+        [switch]$IncludeLogonContext,
+        [scriptblock]$OnProgress
     )
 
     if ($Start -gt $End) { throw 'A data inicial deve ser anterior à data final.' }
@@ -139,7 +145,10 @@ function Invoke-LogQuery {
             $channelIndex++
             $processed = 0
             $activity = 'Consultando eventos do Windows'
-            if (-not $Silent) {
+            if ($OnProgress) {
+                $null = & $OnProgress @{ Channel = $channel.Name; ChannelIndex = $channelIndex; ChannelCount = $channels.Count; Processed = 0 }
+            }
+            elseif (-not $Silent) {
                 Write-Progress -Activity $activity -Status $channel.Name -PercentComplete ([int](100 * ($channelIndex - 1) / $channels.Count))
             }
 
@@ -155,7 +164,10 @@ function Invoke-LogQuery {
                     $event = $_
                     try {
                         $processed++
-                        if (-not $Silent -and ($processed % 200) -eq 0) {
+                        if ($OnProgress -and ($processed % 200) -eq 0) {
+                            $null = & $OnProgress @{ Channel = $channel.Name; ChannelIndex = $channelIndex; ChannelCount = $channels.Count; Processed = $processed }
+                        }
+                        elseif (-not $Silent -and ($processed % 200) -eq 0) {
                             Write-Progress -Activity $activity -Status "$($channel.Name) - $processed eventos lidos"
                         }
                         $entry = [ordered]@{
@@ -200,6 +212,23 @@ function Invoke-LogQuery {
                             try { $entry.Message = $event.FormatDescription() }
                             catch [System.Diagnostics.Eventing.Reader.EventLogException] { Write-Verbose 'Descrição do provedor indisponível.' }
                         }
+                        if ($IncludeLogonContext) {
+                            $entry.Account = ''
+                            $entry.RemoteAddress = ''
+                            if ($entry.LogName -eq 'Security' -and $entry.Id -in 4624,4625) {
+                                try {
+                                    $xml = [xml]$event.ToXml()
+                                    foreach ($field in $xml.SelectNodes('//*[local-name()="EventData"]/*[local-name()="Data"]')) {
+                                        switch ($field.GetAttribute('Name')) {
+                                            'TargetUserName' { $entry.Account = $field.InnerText }
+                                            'IpAddress' { $entry.RemoteAddress = $field.InnerText }
+                                        }
+                                    }
+                                }
+                                catch [System.Management.Automation.PipelineStoppedException] { throw }
+                                catch { Write-Verbose 'Contexto de logon do evento indisponível.' }
+                            }
+                        }
                         $events.Add([pscustomobject]$entry)
                     }
                     finally { $event.Dispose() }
@@ -227,7 +256,7 @@ function Invoke-LogQuery {
         $events | Sort-Object -Property TimeCreated, RecordId -Descending
     }
     finally {
-        if (-not $Silent) { Write-Progress -Activity 'Consultando eventos do Windows' -Completed }
+        if (-not $Silent -and -not $OnProgress) { Write-Progress -Activity 'Consultando eventos do Windows' -Completed }
     }
 }
 

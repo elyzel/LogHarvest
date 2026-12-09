@@ -81,7 +81,7 @@ Use uma chave única em `Key` para chamar a entrada com `-LogType`. Use o nome c
 
 ## Solução de problemas
 
-- **ExecutionPolicy** — Em um terminal autorizado a rodar scripts locais, use `Set-ExecutionPolicy -Scope Process RemoteSigned` para a sessão atual. Políticas da organização têm precedência. Confira as políticas com `Get-ExecutionPolicy -List`.
+- **ExecutionPolicy** — O iniciador `Abrir-WinLogExtractor.bat` aplica `-ExecutionPolicy Bypass` somente ao PowerShell que ele inicia. A mesma opção vale para o processo relançado como administrador. Políticas da organização têm precedência. Confira as políticas com `Get-ExecutionPolicy -List`.
 - **Acesso negado** — Para selecionar Segurança na lista ou consultá-la com `-NoMenu`, abra o PowerShell como administrador. Outros canais podem ter permissões próprias.
 - **Canal indisponível** — Confira se o canal existe e está habilitado no Visualizador de Eventos. Canais operacionais variam conforme a edição e os componentes instalados.
 - **Nenhum evento** — Confira o intervalo e amplie-o ou ajuste o filtro de nível. A presença do canal no menu indica que está habilitado, ainda que esteja vazio.

@@ -73,7 +73,7 @@ function Open-LogHarvestWelcome {
                 try { $key = Read-TerminalKeystroke }
                 catch [InvalidOperationException] { $view.Interactive = $false; $view.Unicode = $false; continue }
                 if ($key.Key -eq 'Enter') { return $true }
-                if ($key.Key -eq 'Escape') {
+                if ($key.Key -eq 'Escape' -or ($showHelp -and $key.Key -eq 'B')) {
                     if (-not $showHelp) { return $false }
                     $showHelp = $false
                 }
@@ -85,6 +85,7 @@ function Open-LogHarvestWelcome {
                 if ($null -eq $answer -or $answer.Trim() -eq 'S') { return $false }
                 if ($answer.Trim() -in '', '1') { return $true }
                 if ($answer.Trim() -eq '?') { $showHelp = -not $showHelp }
+                elseif ($answer.Trim() -eq 'B' -and $showHelp) { $showHelp = $false }
             }
         }
     }
@@ -225,6 +226,7 @@ function Read-LogHarvestChoice {
     param(
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Title,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][object[]]$Options,
+        [string]$Selected,
         [switch]$Ascii
     )
 
@@ -238,6 +240,11 @@ function Read-LogHarvestChoice {
 
     $view = New-TerminalView -Ascii:$Ascii
     $position = 0
+    if ($Selected) {
+        for ($index = 0; $index -lt $available.Count; $index++) {
+            if ($Options[$available[$index]].Value -eq $Selected) { $position = $index; break }
+        }
+    }
     $message = ''
     try {
         while ($true) {
@@ -257,18 +264,20 @@ function Read-LogHarvestChoice {
                     'UpArrow'   { $position = ($position + $available.Count - 1) % $available.Count }
                     'DownArrow' { $position = ($position + 1) % $available.Count }
                     'Enter'     { return $Options[$focus].Value }
+                    'B'         { return 'Back' }
                     'Escape'    { return }
                 }
             }
             else {
                 $answer = Read-Host 'Escolha uma opção'
                 if ($null -eq $answer -or $answer.Trim() -eq 'S') { return }
+                if ($answer.Trim() -eq 'B') { return 'Back' }
                 $number = 0
                 if ([int]::TryParse($answer,[ref]$number) -and $number -ge 1 -and $number -le $Options.Count) {
                     if ($Options[$number - 1].Available) { return $Options[$number - 1].Value }
                     $message = 'Essa opção está indisponível.'
                 }
-                else { $message = 'Informe um número da lista ou S para sair.' }
+                else { $message = 'Informe um número da lista, B para voltar ou S para sair.' }
             }
         }
     }

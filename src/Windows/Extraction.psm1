@@ -56,6 +56,7 @@ function Invoke-WindowsLogExport {
     $errorsFound = [Collections.Generic.List[string]]::new()
     $allWarnings = [Collections.Generic.List[string]]::new()
     $eventCount = 0L
+    $cancelled = $false
     $progress = $null
     if ($TerminalProgress -and -not $Silent) {
         $progress = New-LogHarvestProgress -Names @($Sources | ForEach-Object { $_.Nome }) -Ascii:$Ascii
@@ -65,6 +66,7 @@ function Invoke-WindowsLogExport {
 
     try {
         for ($index = 0; $index -lt $Sources.Count; $index++) {
+            if ($TerminalProgress) { Assert-LogHarvestContinue }
             $source = $Sources[$index]
             $filters = @{}
             if ($source.ContainsKey('Ids') -and @($source.Ids).Count -gt 0) { $filters.Id = [int[]]$source.Ids }
@@ -76,11 +78,14 @@ function Invoke-WindowsLogExport {
             if ($Availability.ContainsKey($source.LogName)) {
                 $channelArgs.ChannelStatus = $Availability[$source.LogName]
             }
-            if ($progress) {
-                Update-LogHarvestProgress -Session $progress -Index $index -Phase Starting
+            if ($TerminalProgress) {
+                if ($progress) { Update-LogHarvestProgress -Session $progress -Index $index -Phase Starting }
+                $checkBack = Get-Command Assert-LogHarvestContinue -CommandType Function
                 $updateProgress = Get-Command Update-LogHarvestProgress -CommandType Function
                 $onProgressArgs.OnProgress = {
                     param($state)
+                    & $checkBack
+                    if (-not $progress) { return }
                     $sub = -1
                     if ($state.ChannelCount -gt 1) {
                         $sub = [int][math]::Floor(100 * ($state.ChannelIndex - 1) / $state.ChannelCount)
@@ -91,6 +96,7 @@ function Invoke-WindowsLogExport {
             Write-ToolLog -Path $LogPath -Level INFO -Message "Consultando '$($source.Key)' em $Format."
             try {
                 $events = @(Invoke-LogQuery @query @filters @onProgressArgs @channelArgs -MaxEvents $MaxEvents -Silent:($Silent -or $TerminalProgress) -SkipDetails:($Format -eq 'evtx') -Quick:$Quick -WarningVariable warnings)
+                if ($TerminalProgress) { Assert-LogHarvestContinue }
                 if ($events.Count -gt 0) {
                     if ($progress) { Update-LogHarvestProgress -Session $progress -Index $index -Phase Exporting -Count $events.Count }
                     $file = Export-LogEvent @query @filters -Events $events -LogType $source.Key -Format $Format -Directory $Directory -Quick:$Quick
@@ -99,9 +105,11 @@ function Invoke-WindowsLogExport {
                     Write-ToolLog -Path $LogPath -Level INFO -Message "$($events.Count) evento(s). Arquivo: $file"
                 }
                 else { Write-ToolLog -Path $LogPath -Level INFO -Message "Nenhum evento em '$($source.Key)'." }
+                if ($TerminalProgress) { Assert-LogHarvestContinue }
                 if ($progress) { Update-LogHarvestProgress -Session $progress -Index $index -Phase Done -Count $events.Count }
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch [OperationCanceledException] { throw }
             catch {
                 $errorsFound.Add("$($source.Nome): $($_.Exception.Message)")
                 Write-ToolLog -Path $LogPath -Level ERROR -Message "$($_.Exception) | $($_.ScriptStackTrace)"
@@ -115,6 +123,7 @@ function Invoke-WindowsLogExport {
             }
         }
     }
+    catch [OperationCanceledException] { $cancelled = $true }
     finally { if ($progress) { Close-LogHarvestProgress -Session $progress } }
 
     [pscustomobject]@{
@@ -122,6 +131,7 @@ function Invoke-WindowsLogExport {
         Files = $files.ToArray()
         Errors = $errorsFound.ToArray()
         Warnings = $allWarnings.ToArray()
+        Cancelled = $cancelled
     }
 }
 

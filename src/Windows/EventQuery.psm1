@@ -243,6 +243,7 @@ function Invoke-LogQuery {
                 }
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch [OperationCanceledException] { throw }
             catch {
                 if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') {
                     $detail = $_.Exception.Message

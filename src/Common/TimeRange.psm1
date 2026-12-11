@@ -53,7 +53,9 @@ function Get-TimeRange {
         [string]$Period,
         [datetime]$Start,
         [datetime]$End,
-        [switch]$Interactive
+        [switch]$Interactive,
+        [ref]$Navigation,
+        [psobject]$PreviousRange
     )
 
     $now = Get-Date
@@ -74,16 +76,32 @@ function Get-TimeRange {
 
     $hasStart = $PSBoundParameters.ContainsKey('Start')
     $hasEnd = $PSBoundParameters.ContainsKey('End')
+    $fixedStart = $hasStart
     if ((-not $hasStart -or -not $hasEnd) -and -not $Interactive) {
         throw [ArgumentException]::new('O período personalizado exige -Start e -End.')
     }
 
+    $previousStart = $null
+    $previousEnd = $null
+    if ($PreviousRange) {
+        $previousStart = $PreviousRange.Start
+        $previousEnd = $PreviousRange.End
+        if (-not $hasStart -and -not $hasEnd) { $Start = $previousStart; $hasStart = $true }
+    }
     while ($true) {
         if (-not $hasStart) {
-            $startText = Read-Host 'Início (dd/MM/yyyy HH:mm, ou S para sair)'
+            $prompt = 'Início (dd/MM/yyyy HH:mm, [B] Voltar, [S] Sair)'
+            if ($previousStart) { $prompt += " [Enter] Manter: $($previousStart.ToString('dd/MM/yyyy HH:mm'))" }
+            $startText = Read-Host $prompt
             if (($null -eq $startText) -or ($startText.Trim() -eq 'S')) { return }
+            if ($startText.Trim() -eq 'B') {
+                if ($Navigation) { $Navigation.Value = 'Back' }
+                return
+            }
             try {
-                $Start = [datetime]::ParseExact($startText.Trim(), 'dd/MM/yyyy HH:mm', $script:BrazilianCulture)
+                if (-not $startText.Trim() -and $previousStart) { $Start = $previousStart }
+                else { $Start = [datetime]::ParseExact($startText.Trim(), 'dd/MM/yyyy HH:mm', $script:BrazilianCulture) }
+                $previousStart = $Start
                 $hasStart = $true
             }
             catch [FormatException] {
@@ -92,10 +110,22 @@ function Get-TimeRange {
             }
         }
         if (-not $hasEnd) {
-            $endText = Read-Host 'Fim (dd/MM/yyyy HH:mm, ou S para sair)'
+            $prompt = 'Fim (dd/MM/yyyy HH:mm, [B] Voltar, [S] Sair)'
+            if ($previousEnd) { $prompt += " [Enter] Manter: $($previousEnd.ToString('dd/MM/yyyy HH:mm'))" }
+            $endText = Read-Host $prompt
             if (($null -eq $endText) -or ($endText.Trim() -eq 'S')) { return }
+            if ($endText.Trim() -eq 'B') {
+                if ($fixedStart) {
+                    if ($Navigation) { $Navigation.Value = 'Back' }
+                    return
+                }
+                $hasStart = $false
+                continue
+            }
             try {
-                $End = [datetime]::ParseExact($endText.Trim(), 'dd/MM/yyyy HH:mm', $script:BrazilianCulture)
+                if (-not $endText.Trim() -and $previousEnd) { $End = $previousEnd }
+                else { $End = [datetime]::ParseExact($endText.Trim(), 'dd/MM/yyyy HH:mm', $script:BrazilianCulture) }
+                $previousEnd = $End
                 $hasEnd = $true
             }
             catch [FormatException] {
@@ -115,6 +145,7 @@ function Get-TimeRange {
         Write-Host $validation -ForegroundColor Yellow
         $hasStart = $false
         $hasEnd = $false
+        $fixedStart = $false
     }
 }
 

@@ -24,6 +24,10 @@ Pressione **Enter** na abertura do LogHarvest. A tela exibe o host, o sistema op
 
 Os menus de modo, período, formato e perfil forense usam as mesmas setas e Enter. Em um terminal sem leitura de teclas, selecione pelo número exibido. Digite o caminho de exportação ou pressione **Enter** para usar `output`. Revise o resumo e confirme com **S**. No período personalizado, informe as datas e horas locais em `dd/MM/yyyy HH:mm`. O painel acompanha a contagem, o tempo e as fontes processadas.
 
+Use **[B] Voltar** para revisar a etapa anterior. No período personalizado, a data final volta para a inicial, e a inicial volta para a escolha do período. Durante a extração em um console interativo, **B** interrompe a operação no próximo ponto seguro, preserva os arquivos publicados e retorna à confirmação.
+
+Após o resultado, o programa oferece abrir a pasta quando há arquivos e pergunta **Voltar ao menu inicial?**. Responda **S** para escolher outro modo, **N** para encerrar ou **B** para voltar à pergunta anterior. Em `-NoMenu`, a execução termina ao concluir a exportação.
+
 ## Modo automático
 
 ```powershell

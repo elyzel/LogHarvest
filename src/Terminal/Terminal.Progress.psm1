@@ -2,6 +2,19 @@
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Terminal.Render.psm1')
 
+function Assert-LogHarvestContinue {
+    $goBack = $false
+    try {
+        if ([Console]::IsInputRedirected) { return }
+        while ([Console]::KeyAvailable) {
+            if ([Console]::ReadKey($true).KeyChar -in 'b','B') { $goBack = $true; break }
+        }
+    }
+    catch [InvalidOperationException] { return }
+    catch [IO.IOException] { return }
+    if ($goBack) { throw [OperationCanceledException]::new('Retorno solicitado pelo teclado.') }
+}
+
 function New-LogHarvestProgress {
     <#
     .SYNOPSIS
@@ -152,7 +165,9 @@ function Update-LogHarvestProgress {
             @{ Text = "$mark $label ... $status"; Color = $color }
         }
         ''
-        "Decorrido $($elapsed.ToString('mm\:ss')) · Restante $remaining · Ctrl+C cancela"
+        $hint = "Decorrido $($elapsed.ToString('mm\:ss')) · Restante $remaining"
+        if ($view.Interactive) { $hint += ' · [B] Voltar' }
+        $hint
     )
     Write-TerminalScreen -View $view -Lines $lines
 }
@@ -173,4 +188,4 @@ function Close-LogHarvestProgress {
     Close-TerminalView -View $Session.View
 }
 
-Export-ModuleMember -Function New-LogHarvestProgress,Update-LogHarvestProgress,Close-LogHarvestProgress
+Export-ModuleMember -Function New-LogHarvestProgress,Update-LogHarvestProgress,Close-LogHarvestProgress,Assert-LogHarvestContinue

@@ -54,7 +54,9 @@ param(
     [switch]$NoMenu,
     [switch]$Silent,
     [switch]$Ascii,
-    [Parameter(DontShow)][switch]$SkipWelcome
+    [Parameter(DontShow)][switch]$SkipWelcome,
+    [Parameter(DontShow)][ref]$MenuAction,
+    [Parameter(DontShow)][switch]$ElevatedRun
 )
 
 Set-StrictMode -Version Latest
@@ -84,7 +86,7 @@ $defaultFolder = Join-Path $PSScriptRoot 'output'
 $diag = Join-Path $defaultFolder 'LogHarvest.log'
 $exitCode = 0
 try {
-    foreach ($module in 'Common/Runtime','Common/TimeRange','Terminal/Confirmation','Terminal/Terminal.Input','Forensics/Collection') {
+    foreach ($module in 'Common/Runtime','Common/TimeRange','Terminal/Navigation','Terminal/Terminal.Input','Forensics/Collection') {
         Import-Module -Name (Join-Path $sourceRoot "$module.psm1")
     }
 
@@ -112,16 +114,16 @@ try {
     }
     if ($Platform -and $Platform -ne $hostPlatform) { throw "A plataforma deve ser $hostPlatform para coletar neste host." }
 
-    if (-not $NoMenu -and -not $Silent -and -not $SkipWelcome) {
-        if (-not (Open-LogHarvestWelcome -Platform $hostPlatform -Privilege $privilege -Ascii:$Ascii)) { exit 0 }
-    }
+    if ($MenuAction) { $MenuAction.Value = 'Exit' }
+    if (-not $NoMenu -and -not $Silent -and -not $SkipWelcome -and
+        -not (Open-LogHarvestWelcome -Platform $hostPlatform -Privilege $privilege -Ascii:$Ascii)) { exit 0 }
 
     $selectedProfile = $Profile
     $selectedCase = $CaseId
-    $selectedCaseName = $CaseId
-    if ($CaseName) { $selectedCaseName = $CaseName.Trim() }
+    $selectedCaseName = if ($CaseName) { $CaseName.Trim() } else { $CaseId }
     $selectedExaminer = $Examiner
     $selectedNotes = $Notes
+    $hasFixedNotes = $PSBoundParameters.ContainsKey('Notes')
     $selectedPeriod = $Period
     $dateArgs = @{}
     foreach ($key in 'Start','End') {
@@ -131,114 +133,204 @@ try {
         if ($selectedPeriod -and $selectedPeriod -ne 'Custom') { throw 'Combine -Start e -End com o período Custom.' }
         $selectedPeriod = 'Custom'
     }
+    if ($NoMenu) {
+        if (-not $selectedCaseName -or -not $selectedExaminer -or -not $selectedPeriod -or
+            ($selectedPeriod -eq 'Custom' -and $dateArgs.Count -ne 2)) {
+            throw 'Com -NoMenu, informe -CaseName (ou -CaseId), -Examiner e -Period ou o par -Start/-End.'
+        }
+        if (-not $selectedProfile) { $selectedProfile = 'Full' }
+    }
 
     $profiles = @(
         @{ Label = 'Completo'; Value = 'Full'; Available = $true; Detail = 'Todos os coletores do plano' }
         @{ Label = 'Acesso e autenticação'; Value = 'Access'; Available = $true; Detail = 'Contas, sessões e autenticação' }
         @{ Label = 'Persistência e execução'; Value = 'Persistence'; Available = $true; Detail = 'Processos, serviços, tarefas e execução' }
     )
-
-    if ($NoMenu) {
-        if (-not $selectedCaseName -or -not $selectedExaminer -or -not $selectedPeriod -or ($selectedPeriod -eq 'Custom' -and $dateArgs.Count -ne 2)) {
-            throw 'Com -NoMenu, informe -CaseName (ou -CaseId), -Examiner e -Period ou o par -Start/-End.'
+    $culture = [cultureinfo]::GetCultureInfo('pt-BR')
+    $firstRun = $true
+    :cases while ($true) {
+        if (-not $firstRun) {
+            $selectedProfile = $null
+            $selectedCase = $null
+            $selectedCaseName = $null
+            $selectedExaminer = $null
+            $selectedNotes = $null
+            $hasFixedNotes = $false
+            $selectedPeriod = $null
+            $dateArgs = @{}
         }
-        if (-not $selectedProfile) { $selectedProfile = 'Full' }
-    }
-    else {
-        Write-Host "Análise Forense | $hostPlatform | $privilege" -ForegroundColor Cyan
-        if (-not $selectedProfile) {
-            $selectedProfile = Read-LogHarvestChoice -Title 'Perfil forense' -Options $profiles -Ascii:$Ascii
-            if (-not $selectedProfile) { exit 0 }
-        }
-        while (-not $selectedCaseName) {
-            $answer = Read-Host 'Insira o nome do caso (Exemplo: Caso 123)'
-            if ($null -eq $answer) { exit 0 }
-            $answer = $answer.Trim()
-            if ($answer -match '^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,100}$') { $selectedCaseName = $answer }
-            else { Write-Host 'Informe um nome com até 100 caracteres em uma linha.' -ForegroundColor Yellow }
-        }
-        while (-not $selectedExaminer) {
-            $answer = Read-Host 'Nome do examinador'
-            if ($null -eq $answer) { exit 0 }
-            $selectedExaminer = $answer.Trim()
-        }
-        if (-not $PSBoundParameters.ContainsKey('Notes')) { $selectedNotes = Read-Host 'Observações (opcional)' }
-        if (-not $selectedPeriod) {
-            $selectedPeriod = Read-LogHarvestChoice -Title 'Período dos eventos' -Options @(Get-PeriodOption) -Ascii:$Ascii
-            if (-not $selectedPeriod) { exit 0 }
-        }
-    }
-
-    if (-not $selectedCase) { $selectedCase = Get-ForensicCaseId -Name $selectedCaseName }
-    $range = Get-TimeRange -Period $selectedPeriod @dateArgs -Interactive:(-not $NoMenu)
-    if ($null -eq $range) { exit 0 }
-    $destination = Get-LogHarvestOutputDirectory -DefaultPath $defaultFolder -Path $OutputPath -Interactive:(-not $NoMenu)
-    if ($null -eq $destination) { exit 0 }
-
-    if (-not $NoMenu) {
-        $culture = [cultureinfo]::GetCultureInfo('pt-BR')
-        $currentProfile = $profiles | Where-Object Value -eq $selectedProfile
-        Write-Host "$selectedCaseName | $($currentProfile.Label) | $selectedExaminer"
-        Write-Host "$($range.Start.ToString('dd/MM/yyyy HH:mm',$culture)) até $($range.End.ToString('dd/MM/yyyy HH:mm',$culture))"
-        Write-Host "Destino $destination"
+        $firstRun = $false
+        $exitCode = 0
+        $fixedPeriod = [bool]$selectedPeriod
+        $range = $null
+        $destination = $null
+        $elevate = $false
+        $steps = @(
+            if (-not $selectedProfile) { 'Profile' }
+            if (-not $selectedCaseName) { 'CaseName' }
+            if (-not $selectedExaminer) { 'Examiner' }
+            if (-not $hasFixedNotes) { 'Notes' }
+            if (-not $fixedPeriod -or ($selectedPeriod -eq 'Custom' -and $dateArgs.Count -lt 2)) { 'Period' }
+            if (-not $OutputPath) { 'Destination' }
+            'Confirm'
+        )
+        $index = 0
         try {
-            $comparison = [StringComparison]::Ordinal
-            $systemDirectory = '/'
-            if ($windowsHost) {
-                $comparison = [StringComparison]::OrdinalIgnoreCase
-                $systemDirectory = $env:SystemRoot
-            }
-            $drives = [IO.DriveInfo]::GetDrives() | Sort-Object { $_.Name.Length } -Descending
-            $destinationDrive = $drives | Where-Object { $destination.StartsWith($_.Name,$comparison) } | Select-Object -First 1
-            $systemDrive = $drives | Where-Object { $systemDirectory.StartsWith($_.Name,$comparison) } | Select-Object -First 1
-            if ($destinationDrive -and $destinationDrive.IsReady) {
-                if ($systemDrive -and $destinationDrive.Name -eq $systemDrive.Name) {
-                    Write-Host 'O destino fica no mesmo volume do sistema examinado.' -ForegroundColor Yellow
+            :operation while ($true) {
+                :setup while (-not $NoMenu -and $index -lt $steps.Count) {
+                    if ($index -lt 0) {
+                        if ($MenuAction) { $MenuAction.Value = 'Menu'; break cases }
+                        if (-not $Silent -and -not (Open-LogHarvestWelcome -Platform $hostPlatform -Privilege $privilege -Ascii:$Ascii)) { break cases }
+                        continue cases
+                    }
+                    switch ($steps[$index]) {
+                        'Profile' {
+                            $choice = Read-LogHarvestChoice -Title 'Perfil forense' -Options $profiles -Selected $selectedProfile -Ascii:$Ascii
+                            if (-not $choice) { break cases }
+                            if ($choice -eq 'Back') { $index--; continue setup }
+                            $selectedProfile = $choice
+                        }
+                        { $_ -in 'CaseName','Examiner','Notes' } {
+                            $field = switch ($steps[$index]) {
+                                'CaseName' {
+                                    Read-LogHarvestField -Prompt 'Nome do caso (exemplo: Caso 123)' -Current $selectedCaseName `
+                                        -Pattern '^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,100}$' -InvalidMessage 'Informe um nome com até 100 caracteres em uma linha.'
+                                }
+                                'Examiner' { Read-LogHarvestField -Prompt 'Nome do examinador' -Current $selectedExaminer }
+                                'Notes' { Read-LogHarvestField -Prompt 'Observações (opcional)' -Current $selectedNotes -Optional }
+                            }
+                            if ($field.Action -eq 'Quit') { break cases }
+                            if ($field.Action -eq 'Back') { $index--; continue setup }
+                            switch ($steps[$index]) {
+                                'CaseName' { $selectedCaseName = $field.Value }
+                                'Examiner' { $selectedExaminer = $field.Value }
+                                'Notes' { $selectedNotes = $field.Value }
+                            }
+                        }
+                        'Period' {
+                            $periodResult = Read-LogHarvestPeriod -Title 'Período dos eventos' -Current $selectedPeriod -Dates $dateArgs `
+                                -Fixed:$fixedPeriod -PreviousRange $range -Ascii:$Ascii
+                            if ($periodResult.Action -eq 'Quit') { break cases }
+                            if ($periodResult.Action -eq 'Back') { $range = $null; $index--; continue setup }
+                            $selectedPeriod = $periodResult.Period
+                            $range = $periodResult.Range
+                        }
+                        'Destination' {
+                            $navigation = 'Quit'
+                            $initialPath = if ($destination) { $destination } else { $defaultFolder }
+                            $newPath = Get-LogHarvestOutputDirectory -DefaultPath $initialPath -Interactive -Navigation ([ref]$navigation)
+                            if ($navigation -eq 'Back') { $index--; continue setup }
+                            if (-not $newPath) { break cases }
+                            $destination = $newPath
+                        }
+                        'Confirm' {
+                            if (-not $range) { $range = Get-TimeRange -Period $selectedPeriod @dateArgs }
+                            if (-not $destination) { $destination = Get-LogHarvestOutputDirectory -DefaultPath $defaultFolder -Path $OutputPath }
+                            $currentProfile = $profiles | Where-Object { $_.Value -eq $selectedProfile }
+                            Write-Host "Análise Forense | $hostPlatform | $privilege" -ForegroundColor Cyan
+                            Write-Host "$selectedCaseName | $($currentProfile.Label) | $selectedExaminer"
+                            Write-Host "$($range.Start.ToString('dd/MM/yyyy HH:mm',$culture)) até $($range.End.ToString('dd/MM/yyyy HH:mm',$culture))"
+                            Write-Host "Destino $destination"
+                            try {
+                                $comparison = [StringComparison]::Ordinal
+                                $systemDirectory = '/'
+                                if ($windowsHost) {
+                                    $comparison = [StringComparison]::OrdinalIgnoreCase
+                                    $systemDirectory = $env:SystemRoot
+                                }
+                                $drives = [IO.DriveInfo]::GetDrives() | Sort-Object { $_.Name.Length } -Descending
+                                $destinationDrive = $drives | Where-Object { $destination.StartsWith($_.Name,$comparison) } | Select-Object -First 1
+                                $systemDrive = $drives | Where-Object { $systemDirectory.StartsWith($_.Name,$comparison) } | Select-Object -First 1
+                                if ($destinationDrive -and $destinationDrive.IsReady) {
+                                    if ($systemDrive -and $destinationDrive.Name -eq $systemDrive.Name) {
+                                        Write-Host 'O destino fica no mesmo volume do sistema examinado.' -ForegroundColor Yellow
+                                    }
+                                    if ($destinationDrive.AvailableFreeSpace -lt 100MB) {
+                                        Write-Host 'O destino tem menos de 100 MB livres.' -ForegroundColor Yellow
+                                    }
+                                }
+                            }
+                            catch { Write-Verbose 'Não foi possível identificar o volume de saída.' }
+                            if ($privilege -eq 'Usuário padrão') {
+                                Write-Host 'A coleta registra as fontes que não puder acessar com as permissões atuais.' -ForegroundColor Yellow
+                            }
+                            $answer = Read-LogHarvestDecision -Prompt 'Iniciar a coleta local?'
+                            if ($answer -eq 'Quit') { break cases }
+                            if ($answer -eq 'No') {
+                                if ($MenuAction) { $MenuAction.Value = 'Menu'; break cases }
+                                continue cases
+                            }
+                            if ($answer -eq 'Back') { $index--; continue setup }
+
+                            if ($windowsHost -and $privilege -eq 'Usuário padrão') {
+                                $answer = Read-LogHarvestDecision -Prompt 'Relançar como administrador para incluir o canal Segurança?'
+                                if ($answer -eq 'Quit') { break cases }
+                                if ($answer -eq 'Back') { continue setup }
+                                $elevate = $answer -eq 'Yes'
+                            }
+                        }
+                    }
+                    $index++
                 }
-                if ($destinationDrive.AvailableFreeSpace -lt 100MB) {
-                    Write-Host 'O destino tem menos de 100 MB livres.' -ForegroundColor Yellow
+                if (-not $range) { $range = Get-TimeRange -Period $selectedPeriod @dateArgs }
+                if (-not $destination) { $destination = Get-LogHarvestOutputDirectory -DefaultPath $defaultFolder -Path $OutputPath }
+                $caseIdentifier = if ($selectedCase) { $selectedCase } else { Get-ForensicCaseId -Name $selectedCaseName }
+                $exitCode = 0
+                if ($elevate) {
+                    $elevated = @{
+                        Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $caseIdentifier; CaseName = $selectedCaseName
+                        Examiner = $selectedExaminer; Notes = [string]$selectedNotes; MaxEvents = $MaxEvents
+                        Start = $range.Start; End = $range.End; OutputPath = $destination
+                        NoMenu = $true; Silent = [bool]$Silent; Ascii = [bool]$Ascii; ElevatedRun = $true
+                    }
+                    $exitCode = Start-ElevatedExtraction -ScriptPath $PSCommandPath -Settings $elevated
+                    if ($exitCode -eq 130) {
+                        Write-Host 'Coleta elevada interrompida. Confira o pacote cancelado no destino.'
+                        $exitCode = 0
+                        $index = $steps.Count - 1
+                        continue operation
+                    }
+                    $summary = @("A coleta elevada retornou o código $exitCode. Destino: $destination")
+                    $folderToOpen = if ($exitCode -eq 0) { $destination }
                 }
+                else {
+                    $settings = @{
+                        Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $caseIdentifier; CaseName = $selectedCaseName
+                        Examiner = $selectedExaminer; Notes = $selectedNotes; Range = $range; Directory = $destination; MaxEvents = $MaxEvents
+                        Privilege = $privilege; Silent = $Silent; TerminalProgress = (-not $NoMenu -or $ElevatedRun); Ascii = $Ascii
+                    }
+                    $result = Invoke-ForensicCollection @settings
+                    $visitCount = ''
+                    if ($null -ne $result.BrowserVisitCount) { $visitCount = " $($result.BrowserVisitCount) visita(s) de navegador." }
+                    Write-ToolLog -Path $diag -Level INFO -Message "Caso $caseIdentifier. Estado $($result.Status). Pacote $($result.Path).$visitCount"
+                    $summary = @("Coleta $($result.Status.ToLowerInvariant()). $($result.EventCount) evento(s).$visitCount", $result.Path)
+                    $folderToOpen = $result.Path
+                    if ($result.Status -eq 'Cancelado') {
+                        foreach ($line in $summary) { Write-Host $line }
+                        if ($NoMenu) { $exitCode = 130; break cases }
+                        $index = $steps.Count - 1
+                        continue operation
+                    }
+                }
+                if (-not $Silent) { foreach ($line in $summary) { Write-Host $line } }
+                if (-not $NoMenu -and (Read-LogHarvestCompletion -Summary $summary -Directory $folderToOpen -FolderPrompt 'Abrir a pasta do caso?')) {
+                    if ($MenuAction) { $MenuAction.Value = 'Menu'; break cases }
+                    continue cases
+                }
+                break cases
             }
         }
-        catch { Write-Verbose 'Não foi possível identificar o volume de saída.' }
-        if ($privilege -eq 'Usuário padrão') {
-            Write-Host 'A coleta registra as fontes que não puder acessar com as permissões atuais.' -ForegroundColor Yellow
-        }
-        if (-not (Read-Confirmation -Prompt 'Iniciar a coleta local?')) { exit 0 }
-        if ($windowsHost -and $privilege -eq 'Usuário padrão') {
-            if (Read-Confirmation -Prompt 'Relançar como administrador para incluir o canal Segurança?') {
-                $elevated = @{
-                    Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $selectedCase; CaseName = $selectedCaseName
-                    Examiner = $selectedExaminer; Notes = [string]$selectedNotes; MaxEvents = $MaxEvents
-                    Start = $range.Start; End = $range.End; OutputPath = $destination
-                    NoMenu = $true; Silent = [bool]$Silent
-                }
-                Start-ElevatedExtraction -ScriptPath $PSCommandPath -Settings $elevated
-                exit 0
-            }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch {
+            $exitCode = 1
+            Write-ToolLog -Path $diag -Level ERROR -Message "$($_.Exception) | $($_.ScriptStackTrace)"
+            $message = "Falha na coleta forense. $($_.Exception.Message)"
+            Write-Host $message -ForegroundColor Red
+            if ($NoMenu -or -not (Read-LogHarvestCompletion -Summary @($message))) { break }
+            if ($MenuAction) { $MenuAction.Value = 'Menu'; break }
         }
     }
 
-    $settings = @{
-        Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $selectedCase; CaseName = $selectedCaseName; Examiner = $selectedExaminer
-        Notes = $selectedNotes; Range = $range; Directory = $destination; MaxEvents = $MaxEvents
-        Privilege = $privilege; Silent = $Silent; TerminalProgress = (-not $NoMenu); Ascii = $Ascii
-    }
-    $result = Invoke-ForensicCollection @settings
-    $visitCount = ''
-    if ($null -ne $result.BrowserVisitCount) { $visitCount = " $($result.BrowserVisitCount) visita(s) de navegador." }
-    Write-ToolLog -Path $diag -Level INFO -Message "Caso $selectedCase. Estado $($result.Status). Pacote $($result.Path).$visitCount"
-    if (-not $Silent) {
-        Write-Host "Coleta $($result.Status.ToLowerInvariant()). $($result.EventCount) evento(s).$visitCount"
-        Write-Host $result.Path
-    }
-    if (-not $NoMenu -and (Read-Confirmation -Prompt 'Abrir a pasta do caso?')) {
-        if ($windowsHost) { Invoke-Item -LiteralPath $result.Path }
-        else {
-            $opener = Get-Command xdg-open -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($opener) { & $opener.Source $result.Path }
-        }
-    }
 }
 catch [System.Management.Automation.PipelineStoppedException] { $exitCode = 130 }
 catch {

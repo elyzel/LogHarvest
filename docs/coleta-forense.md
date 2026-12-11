@@ -4,6 +4,8 @@ No Windows, abra `Iniciar.bat` e pressione Enter e selecione **Análise Forense*
 
 Escolha o perfil, informe um nome como **Caso 123**, o examinador, o período e o caminho completo de exportação. Pressione Enter no destino para usar `output`. O manifesto e o relatório mantêm o nome original, e o nome da pasta usa uma versão adequada ao sistema de arquivos. **Completo** combina os perfis. **Acesso e autenticação** prioriza sessões, contas e logs de acesso. **Persistência e execução** prioriza processos, serviços, tarefas, registros de execução e mecanismos de inicialização. Se o sistema restringir alguma fonte, o manifesto registra a coleta como parcial e indica o que faltou.
 
+Use **[B] Voltar** nos campos, nas escolhas e na confirmação. Em um console interativo, **B** durante a coleta retorna à confirmação no próximo ponto seguro. O caso interrompido fica no destino, com estado `Cancelado` e os hashes dos arquivos gravados. Após concluir, o programa oferece abrir a pasta do caso e pergunta se deseja voltar ao menu inicial. A resposta **S** volta ao menu de modos quando a coleta foi iniciada por `Iniciar.bat`, ou ao menu de perfis quando foi iniciada diretamente com `LogHarvest.ps1`.
+
 ```powershell
 .\LogHarvest.ps1 -Platform Windows -Mode Forensic -Profile Access -CaseName 'Caso 123' -Examiner 'Ana' -Period Last7Days -NoMenu
 ```

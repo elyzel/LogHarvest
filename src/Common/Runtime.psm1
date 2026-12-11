@@ -133,7 +133,10 @@ exit `$LASTEXITCODE
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     try {
-        Start-Process -FilePath $powershell -Verb RunAs -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded
+        $process = Start-Process -FilePath $powershell -Verb RunAs -Wait -PassThru `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded
+        try { return $process.ExitCode }
+        finally { $process.Dispose() }
     }
     catch [System.ComponentModel.Win32Exception] {
         if ($_.Exception.NativeErrorCode -eq 1223) {
@@ -203,16 +206,21 @@ function Get-LogHarvestOutputDirectory {
     param(
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DefaultPath,
         [string]$Path,
-        [switch]$Interactive
+        [switch]$Interactive,
+        [ref]$Navigation
     )
 
     $candidate = $Path
     $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
     while ($true) {
         if ($Interactive -and [string]::IsNullOrWhiteSpace($candidate)) {
-            Write-Host 'Enter usa a pasta output do projeto.' -ForegroundColor DarkGray
-            $candidate = Read-Host 'Insira o caminho completo onde devo exportar'
+            Write-Host "Enter usa $DefaultPath" -ForegroundColor DarkGray
+            $candidate = Read-Host 'Pasta de destino ([B] Voltar)'
             if ($null -eq $candidate) { return }
+            if ($candidate.Trim() -eq 'B') {
+                if ($Navigation) { $Navigation.Value = 'Back' }
+                return
+            }
         }
         if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = $DefaultPath }
         try { return Resolve-LogHarvestOutputPath -Path $candidate -WindowsHost $windowsHost }

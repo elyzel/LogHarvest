@@ -269,7 +269,7 @@ function Show-LogHarvestWelcomeFrame {
         }
         $blank
         if ($Help) {
-            $side + (Format-TerminalText '[Enter] Avançar para o modo · [Esc] Fechar a ajuda' -Width $width -Center) + $side
+            $side + (Format-TerminalText '[Enter] Avançar · [B] Voltar' -Width $width -Center) + $side
         }
         else {
             $keys = '[Enter] Iniciar    [?] Ajuda    [Esc] Sair'
@@ -460,11 +460,11 @@ function Show-LogHarvestChoiceFrame {
         if ($Message) { @{ Text = $edge + (Format-TerminalText (" " + $Message) -Width $width) + $edge; Color = 'Yellow' } }
         else { $edge + (' ' * $width) + $edge }
         $divider
-        $hint = '[Número] Selecionar     [S] Sair'
+        $hint = '[Número] Selecionar  [B] Voltar  [S] Sair'
         if ($View.Interactive) {
             $arrows = 'Setas'
             if ($View.Unicode) { $arrows = '↑↓' }
-            $hint = "[$arrows] Mover     [Enter] Confirmar     [Esc] Sair"
+            $hint = "[$arrows] Mover  [Enter] OK  [B] Voltar  [Esc] Sair"
         }
         $edge + (Format-TerminalText $hint -Width $width -Center) + $edge
         @{ Text = $bottom; Color = 'Cyan' }

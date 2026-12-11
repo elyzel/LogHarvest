@@ -116,6 +116,7 @@ function Invoke-ForensicCollection {
     }
     try {
         foreach ($collector in $collectors) {
+            if ($TerminalProgress) { Assert-LogHarvestContinue }
             if ($terminal) {
                 Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting
             }
@@ -152,6 +153,7 @@ function Invoke-ForensicCollection {
         }
 
         foreach ($source in $sources) {
+            if ($TerminalProgress) { Assert-LogHarvestContinue }
             if ($terminal) {
                 Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting
             }
@@ -215,6 +217,7 @@ function Invoke-ForensicCollection {
         }
 
         foreach ($source in $sources) {
+            if ($TerminalProgress) { Assert-LogHarvestContinue }
             if ($terminal) {
                 Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting
             }
@@ -257,6 +260,7 @@ function Invoke-ForensicCollection {
         }
 
         if ($includeBrowsers) {
+            if ($TerminalProgress) { Assert-LogHarvestContinue }
             if ($terminal) { Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting }
             elseif (-not $Silent) { Write-Progress @progressArgs -Status 'Histórico de navegação' -PercentComplete ([int](100 * $completed / $total)) }
             $visits = @()
@@ -284,6 +288,7 @@ function Invoke-ForensicCollection {
             }
         }
 
+        if ($TerminalProgress) { Assert-LogHarvestContinue }
         $ordered = @($rows | Sort-Object TimeCreatedUtc,LogName,EventId)
         $metadata.EventCount = $ordered.Count
         Write-CaseJson -Path (Join-Path $eventsDir 'events.json') -Value $ordered
@@ -331,6 +336,10 @@ function Invoke-ForensicCollection {
         $metadata.Status = 'Concluído'
         if (@($metadata.Steps | Where-Object Status -in 'Falhou','Atenção').Count -gt 0) { $metadata.Status = 'Parcial' }
         Write-CaseReport -Path (Join-Path $report 'report.html') -Metadata $metadata -Indicators $indicators
+    }
+    catch [OperationCanceledException] {
+        $metadata.Status = 'Cancelado'
+        Add-CaseStep $metadata $log 'Pacote' 'Navegação' 'Atenção' 'Retorno solicitado durante a coleta.'
     }
     catch [System.Management.Automation.PipelineStoppedException] { $metadata.Status = 'Cancelado'; throw }
     catch {

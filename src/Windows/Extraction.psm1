@@ -1,7 +1,7 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($module in 'Common','LogQuery','Exporter','UI/Terminal.Progress') {
+foreach ($module in '../Common/Runtime','EventQuery','EventExport','../Terminal/Terminal.Progress') {
     Import-Module -Name (Join-Path $PSScriptRoot "$module.psm1")
 }
 
@@ -23,6 +23,10 @@ function Invoke-WindowsLogExport {
     Limite por fonte.
     .PARAMETER LogPath
     Caminho do log de diagnóstico.
+    .PARAMETER Quick
+    Consulta e exporta metadados.
+    .PARAMETER Availability
+    Estado dos canais individuais já verificados pelo ponto de entrada.
     .PARAMETER TerminalProgress
     Exibe o painel de extração.
     .PARAMETER Ascii
@@ -41,6 +45,8 @@ function Invoke-WindowsLogExport {
         [string[]]$Level,
         [ValidateRange(0,2147483647)][int]$MaxEvents,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogPath,
+        [switch]$Quick,
+        [hashtable]$Availability = @{},
         [switch]$TerminalProgress,
         [switch]$Ascii,
         [switch]$Silent
@@ -66,6 +72,10 @@ function Invoke-WindowsLogExport {
             $query = @{ LogName = $source.LogName; Start = $Range.Start; End = $Range.End }
             $warnings = @()
             $onProgressArgs = @{}
+            $channelArgs = @{}
+            if ($Availability.ContainsKey($source.LogName)) {
+                $channelArgs.ChannelStatus = $Availability[$source.LogName]
+            }
             if ($progress) {
                 Update-LogHarvestProgress -Session $progress -Index $index -Phase Starting
                 $updateProgress = Get-Command Update-LogHarvestProgress -CommandType Function
@@ -80,10 +90,10 @@ function Invoke-WindowsLogExport {
             }
             Write-ToolLog -Path $LogPath -Level INFO -Message "Consultando '$($source.Key)' em $Format."
             try {
-                $events = @(Invoke-LogQuery @query @filters @onProgressArgs -MaxEvents $MaxEvents -Silent:($Silent -or $TerminalProgress) -SkipDetails:($Format -eq 'evtx') -WarningVariable warnings)
+                $events = @(Invoke-LogQuery @query @filters @onProgressArgs @channelArgs -MaxEvents $MaxEvents -Silent:($Silent -or $TerminalProgress) -SkipDetails:($Format -eq 'evtx') -Quick:$Quick -WarningVariable warnings)
                 if ($events.Count -gt 0) {
                     if ($progress) { Update-LogHarvestProgress -Session $progress -Index $index -Phase Exporting -Count $events.Count }
-                    $file = Export-LogEvent @query @filters -Events $events -LogType $source.Key -Format $Format -Directory $Directory
+                    $file = Export-LogEvent @query @filters -Events $events -LogType $source.Key -Format $Format -Directory $Directory -Quick:$Quick
                     $files.Add($file)
                     $eventCount += $events.Count
                     Write-ToolLog -Path $LogPath -Level INFO -Message "$($events.Count) evento(s). Arquivo: $file"

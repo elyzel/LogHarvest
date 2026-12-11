@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $script:BrazilianCulture = [cultureinfo]::GetCultureInfo('pt-BR')
 $script:Utf8Bom = [Text.UTF8Encoding]::new($true)
 $script:Columns = @('TimeCreated', 'Id', 'Level', 'LevelDisplayName', 'ProviderName', 'LogName', 'MachineName', 'UserId', 'Message')
+$script:QuickColumns = @('TimeCreated', 'Id', 'Level', 'ProviderName', 'LogName', 'MachineName', 'UserId', 'RecordId')
 
 function Export-NativeEventLog {
     <#
@@ -91,6 +92,8 @@ function Export-LogEvent {
     Registros normalizados ou metadados para EVTX.
     .PARAMETER Format
     Formato de exportação.
+    .PARAMETER Quick
+    Usa o conjunto de colunas da extração rápida.
     .PARAMETER Directory
     Pasta de destino validada.
     .PARAMETER LogType
@@ -118,13 +121,15 @@ function Export-LogEvent {
         [Parameter(Mandatory)][datetime]$Start,
         [Parameter(Mandatory)][datetime]$End,
         [ValidateRange(0, 65535)][int[]]$Id,
-        [ValidateRange(1, 5)][int[]]$Level
+        [ValidateRange(1, 5)][int[]]$Level,
+        [switch]$Quick
     )
 
     $Format = $Format.ToLowerInvariant()
     $invalid = '[' + [regex]::Escape((-join [IO.Path]::GetInvalidFileNameChars())) + ']'
     $timestamp = (Get-Date).ToString('yyyyMMdd-HHmm', [cultureinfo]::InvariantCulture)
     $baseName = ('{0}_{1}_{2}' -f $LogType, $timestamp, [Environment]::MachineName) -replace $invalid, '_'
+    if ($Quick) { $baseName += '_metadados' }
     $tempPath = Join-Path $Directory ('.winlog-' + [guid]::NewGuid().ToString('N') + '.' + $Format)
     $writer = $null
     try {
@@ -135,31 +140,41 @@ function Export-LogEvent {
             Export-NativeEventLog -Path $tempPath -LogName $LogName -Start $Start -End $End -Events $Events @filters
         }
         else {
-            $rows = foreach ($event in $Events) {
-                $row = [ordered]@{}
-                foreach ($column in $script:Columns) { $row[$column] = $event.$column }
-                if ($null -ne $event.TimeCreated) {
-                    $row.TimeCreated = $event.TimeCreated.ToString('dd/MM/yyyy HH:mm', $script:BrazilianCulture)
+            $columns = $script:Columns
+            $dateFormat = 'dd/MM/yyyy HH:mm'
+            if ($Quick) {
+                $columns = $script:QuickColumns
+                $dateFormat = 'o'
+            }
+            $flattenMessage = $Format -eq 'csv' -and -not $Quick
+            $readRows = {
+                foreach ($event in $Events) {
+                    $row = [ordered]@{}
+                    foreach ($column in $columns) { $row[$column] = $event.$column }
+                    if ($null -ne $event.TimeCreated) {
+                        $row.TimeCreated = $event.TimeCreated.ToString($dateFormat, $script:BrazilianCulture)
+                    }
+                    if ($flattenMessage) { $row.Message = $row.Message -replace '[\r\n]+', ' ' }
+                    [pscustomobject]$row
                 }
-                if ($Format -eq 'csv') { $row.Message = $row.Message -replace '[\r\n]+', ' ' }
-                [pscustomobject]$row
             }
 
             switch ($Format) {
                 'csv' {
                     $encoding = 'UTF8'
                     if ($PSVersionTable.PSVersion.Major -ge 6) { $encoding = 'utf8BOM' }
-                    $rows | Export-Csv -LiteralPath $tempPath -NoTypeInformation -WarningAction SilentlyContinue -Encoding $encoding -Delimiter $script:BrazilianCulture.TextInfo.ListSeparator
+                    & $readRows | Export-Csv -LiteralPath $tempPath -NoTypeInformation -WarningAction SilentlyContinue -Encoding $encoding -Delimiter $script:BrazilianCulture.TextInfo.ListSeparator
                 }
                 'json' {
-                    $json = ConvertTo-Json -InputObject @($rows) -Depth 5
+                    $json = ConvertTo-Json -InputObject @(& $readRows) -Depth 5
                     [IO.File]::WriteAllText($tempPath, $json + [Environment]::NewLine, $script:Utf8Bom)
                 }
                 'txt' {
                     $writer = [IO.StreamWriter]::new($tempPath, $false, $script:Utf8Bom)
-                    foreach ($row in $rows) {
+                    & $readRows | ForEach-Object {
+                        $row = $_
                         $writer.WriteLine(('=' * 72))
-                        foreach ($column in $script:Columns) {
+                        foreach ($column in $columns) {
                             if ($column -eq 'Message') {
                                 $writer.WriteLine('Mensagem')
                                 $writer.WriteLine([string]$row.Message)
@@ -176,11 +191,12 @@ function Export-LogEvent {
                     $writer.WriteLine('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Eventos do Windows</title>')
                     $writer.WriteLine('<style>body{font:15px system-ui;background:#f4f6f8;color:#17212b;margin:2rem}table{border-collapse:collapse;width:100%;background:white}th,td{border:1px solid #dbe2e9;padding:.55rem;text-align:left;vertical-align:top}th{background:#16324f;color:white}tr:nth-child(even){background:#eef4f8}td:last-child{white-space:pre-wrap;overflow-wrap:anywhere}</style>')
                     $writer.WriteLine('<h1>Eventos do Windows</h1><table><thead><tr>')
-                    foreach ($column in $script:Columns) { $writer.WriteLine("<th>$column</th>") }
+                    foreach ($column in $columns) { $writer.WriteLine("<th>$column</th>") }
                     $writer.WriteLine('</tr></thead><tbody>')
-                    foreach ($row in $rows) {
+                    & $readRows | ForEach-Object {
+                        $row = $_
                         $writer.Write('<tr>')
-                        foreach ($column in $script:Columns) {
+                        foreach ($column in $columns) {
                             $encoded = [System.Net.WebUtility]::HtmlEncode([string]$row.$column)
                             $writer.Write("<td>$encoded</td>")
                         }

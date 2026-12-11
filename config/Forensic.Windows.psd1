@@ -8,7 +8,7 @@
         @{ Key = 'RdpAuthentication'; Channel = 'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational'; Profiles = @('Access'); Ids = @(1149) }
         @{ Key = 'Defender'; Channel = 'Microsoft-Windows-Windows Defender/Operational'; Profiles = @('Persistence'); Ids = @(1116,1117) }
         @{ Key = 'TaskScheduler'; Channel = 'Microsoft-Windows-TaskScheduler/Operational'; Profiles = @('Persistence') }
-        @{ Key = 'Sysmon'; Channel = 'Microsoft-Windows-Sysmon/Operational'; Profiles = @('Persistence') }
+        @{ Key = 'Sysmon'; Channel = 'Microsoft-Windows-Sysmon/Operational'; Profiles = @('Persistence'); Optional = $true }
         @{ Key = 'WmiActivity'; Channel = 'Microsoft-Windows-WMI-Activity/Operational'; Profiles = @('Persistence') }
     )
 }

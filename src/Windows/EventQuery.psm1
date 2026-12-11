@@ -34,7 +34,7 @@ function Get-LogAvailability {
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogName)
 
-    $result = [pscustomobject]@{ Available = $true; Detail = ''; Oldest = $false; AccessDenied = $false }
+    $result = [pscustomobject]@{ Available = $true; Detail = ''; Oldest = $false; AccessDenied = $false; Missing = $false }
     if ($LogName -eq '*') { return $result }
 
     $channel = $null
@@ -54,6 +54,7 @@ function Get-LogAvailability {
             $result.Detail = 'acesso negado'
         }
         elseif ($_.FullyQualifiedErrorId -like 'NoMatchingLogsFound,*') {
+            $result.Missing = $true
             $result.Detail = 'canal inexistente'
         }
         else { throw }
@@ -84,6 +85,10 @@ function Invoke-LogQuery {
     Oculta o progresso.
     .PARAMETER SkipDetails
     Lê apenas metadados para preservar os eventos nativos na exportação EVTX.
+    .PARAMETER Quick
+    Mantém o nível e o SID original e pula a renderização da mensagem e do nome do nível.
+    .PARAMETER ChannelStatus
+    Resultado de Get-LogAvailability para um canal individual já verificado.
     .PARAMETER IncludeLogonContext
     Inclui conta e endereço de origem dos eventos de logon de Segurança.
     .PARAMETER OnProgress
@@ -101,6 +106,8 @@ function Invoke-LogQuery {
         [ValidateRange(0, 2147483647)][int]$MaxEvents,
         [switch]$Silent,
         [switch]$SkipDetails,
+        [switch]$Quick,
+        [psobject]$ChannelStatus,
         [switch]$IncludeLogonContext,
         [scriptblock]$OnProgress
     )
@@ -127,7 +134,8 @@ function Invoke-LogQuery {
         }
     }
     else {
-        $status = Get-LogAvailability -LogName $LogName
+        $status = $ChannelStatus
+        if ($null -eq $status) { $status = Get-LogAvailability -LogName $LogName }
         if (-not $status.Available) { throw "Canal '$LogName' indisponível ($($status.Detail))." }
         $channels.Add(@{ Name = $LogName; Oldest = $status.Oldest })
     }
@@ -187,12 +195,13 @@ function Invoke-LogQuery {
                                 $entry.Level = $script:LevelLabels[[int]$event.Level]
                                 if (-not $entry.Level) { $entry.Level = "Nível $($event.Level)" }
                             }
-                            try { $entry.LevelDisplayName = $event.LevelDisplayName }
-                            catch [System.Diagnostics.Eventing.Reader.EventLogException] { Write-Verbose 'Nome de nível indisponível.' }
-
                             $sid = $event.UserId
-                            if ($null -ne $sid) {
-                                if (-not $localAccountsLoaded -and -not $sidCache.ContainsKey($sid.Value)) {
+                            if ($null -ne $sid) { $entry.UserId = $sid.Value }
+                            if (-not $Quick) {
+                                try { $entry.LevelDisplayName = $event.LevelDisplayName }
+                                catch [System.Diagnostics.Eventing.Reader.EventLogException] { Write-Verbose 'Nome de nível indisponível.' }
+
+                                if ($null -ne $sid -and -not $localAccountsLoaded -and -not $sidCache.ContainsKey($sid.Value)) {
                                     $localAccountsLoaded = $true
                                     # Consulta apenas a base local. SIDs de domínio ficam no formato original.
                                     foreach ($class in 'Win32_UserAccount', 'Win32_Group') {
@@ -205,12 +214,11 @@ function Invoke-LogQuery {
                                         catch { Write-Verbose "Não foi possível consultar as contas locais: $($_.Exception.Message)" }
                                     }
                                 }
-                                $entry.UserId = $sid.Value
-                                if ($sidCache.ContainsKey($sid.Value)) { $entry.UserId = $sidCache[$sid.Value] }
-                            }
+                                if ($null -ne $sid -and $sidCache.ContainsKey($sid.Value)) { $entry.UserId = $sidCache[$sid.Value] }
 
-                            try { $entry.Message = $event.FormatDescription() }
-                            catch [System.Diagnostics.Eventing.Reader.EventLogException] { Write-Verbose 'Descrição do provedor indisponível.' }
+                                try { $entry.Message = $event.FormatDescription() }
+                                catch [System.Diagnostics.Eventing.Reader.EventLogException] { Write-Verbose 'Descrição do provedor indisponível.' }
+                            }
                         }
                         if ($IncludeLogonContext) {
                             $entry.Account = ''

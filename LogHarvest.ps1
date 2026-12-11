@@ -25,7 +25,7 @@ Data final local do intervalo personalizado.
 .PARAMETER OutputPath
 Pasta local onde o pacote será criado.
 .PARAMETER MaxEvents
-Limite de eventos por fonte. Zero mantém todos.
+Limite de eventos por fonte e de visitas por perfil de navegador. Zero mantém todos.
 .PARAMETER NoMenu
 Executa sem fazer perguntas.
 .PARAMETER Ascii
@@ -79,13 +79,13 @@ function Get-ForensicCaseId {
     return $identifier
 }
 
-$modules = Join-Path $PSScriptRoot 'modules'
+$sourceRoot = Join-Path $PSScriptRoot 'src'
 $defaultFolder = Join-Path $PSScriptRoot 'output'
 $diag = Join-Path $defaultFolder 'LogHarvest.log'
 $exitCode = 0
 try {
-    foreach ($module in 'Common','UI','TimeRange','Forensics','UI/Terminal.Input') {
-        Import-Module -Name (Join-Path $modules "$module.psm1")
+    foreach ($module in 'Common/Runtime','Common/TimeRange','Terminal/Confirmation','Terminal/Terminal.Input','Forensics/Collection') {
+        Import-Module -Name (Join-Path $sourceRoot "$module.psm1")
     }
 
     $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
@@ -205,7 +205,7 @@ try {
             Write-Host 'A coleta registra as fontes que não puder acessar com as permissões atuais.' -ForegroundColor Yellow
         }
         if (-not (Read-Confirmation -Prompt 'Iniciar a coleta local?')) { exit 0 }
-        if ($windowsHost -and $privilege -eq 'Usuário padrão' -and $selectedProfile -in 'Full','Access') {
+        if ($windowsHost -and $privilege -eq 'Usuário padrão') {
             if (Read-Confirmation -Prompt 'Relançar como administrador para incluir o canal Segurança?') {
                 $elevated = @{
                     Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $selectedCase; CaseName = $selectedCaseName
@@ -225,9 +225,11 @@ try {
         Privilege = $privilege; Silent = $Silent; TerminalProgress = (-not $NoMenu); Ascii = $Ascii
     }
     $result = Invoke-ForensicCollection @settings
-    Write-ToolLog -Path $diag -Level INFO -Message "Caso $selectedCase. Estado $($result.Status). Pacote $($result.Path)."
+    $visitCount = ''
+    if ($null -ne $result.BrowserVisitCount) { $visitCount = " $($result.BrowserVisitCount) visita(s) de navegador." }
+    Write-ToolLog -Path $diag -Level INFO -Message "Caso $selectedCase. Estado $($result.Status). Pacote $($result.Path).$visitCount"
     if (-not $Silent) {
-        Write-Host "Coleta $($result.Status.ToLowerInvariant()). $($result.EventCount) evento(s)."
+        Write-Host "Coleta $($result.Status.ToLowerInvariant()). $($result.EventCount) evento(s).$visitCount"
         Write-Host $result.Path
     }
     if (-not $NoMenu -and (Read-Confirmation -Prompt 'Abrir a pasta do caso?')) {

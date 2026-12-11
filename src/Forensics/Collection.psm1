@@ -1,187 +1,8 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:Utf8Bom = [Text.UTF8Encoding]::new($true)
-Import-Module (Join-Path $PSScriptRoot 'UI/Terminal.Progress.psm1')
-
-function Write-CaseJson {
-    <#
-    .SYNOPSIS
-    Grava dados estruturados do caso em UTF-8.
-    .PARAMETER Path
-    Destino do JSON.
-    .PARAMETER Value
-    Dados serializáveis.
-    .EXAMPLE
-    Write-CaseJson -Path $manifest -Value $metadata
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path,
-        [Parameter(Mandatory)][AllowEmptyCollection()][object]$Value
-    )
-
-    $json = ConvertTo-Json -InputObject $Value -Depth 8
-    [IO.File]::WriteAllText($Path,$json + [Environment]::NewLine,$script:Utf8Bom)
-}
-
-function Write-CaseCsv {
-    <#
-    .SYNOPSIS
-    Escreve a representação tabular da evidência.
-    .PARAMETER Path
-    Destino do CSV.
-    .PARAMETER Rows
-    Eventos em ordem de tempo.
-    .EXAMPLE
-    Write-CaseCsv -Path $timeline -Rows $events
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path,
-        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows
-    )
-
-    $encoding = 'UTF8'
-    if ($PSVersionTable.PSVersion.Major -ge 6) { $encoding = 'utf8BOM' }
-    if ($Rows.Count -eq 0) {
-        $header = '"TimeCreatedUtc";"TimeLocal";"Platform";"LogName";"EventId";"Level";"ProviderName";"MachineName";"UserId";"Account";"RemoteAddress";"Message"'
-        [IO.File]::WriteAllText($Path,$header + [Environment]::NewLine,$script:Utf8Bom)
-        return
-    }
-
-    & {
-        foreach ($row in $Rows) {
-            $columns = [ordered]@{}
-            foreach ($property in $row.PSObject.Properties) {
-                $value = $property.Value
-                if ($value -is [string]) {
-                    $value = $value -replace '[\r\n]+',' '
-                    # A versão JSON preserva o conteúdo integral do registro.
-                    if ($value -match '^\s*[=+@-]') { $value = "'" + $value }
-                }
-                $columns[$property.Name] = $value
-            }
-            [pscustomobject]$columns
-        }
-    } | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding $encoding -WarningAction SilentlyContinue -Delimiter ';'
-}
-
-function Get-CaseIndicator {
-    <#
-    .SYNOPSIS
-    Sinaliza eventos para revisão com base em regras de triagem.
-    .PARAMETER Event
-    Evento normalizado.
-    .EXAMPLE
-    Get-CaseIndicator -Event $event
-    #>
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][psobject]$Event)
-
-    if ($Event.Platform -eq 'Windows') {
-        if (($Event.LogName -eq 'Security' -and $Event.EventId -eq 1102) -or
-            ($Event.ProviderName -eq 'Microsoft-Windows-Eventlog' -and $Event.EventId -eq 104)) {
-            'Limpeza de log registrada'
-        }
-        elseif ($Event.LogName -eq 'Security' -and $Event.EventId -eq 4720) { 'Criação de conta' }
-        elseif ($Event.LogName -eq 'Security' -and $Event.EventId -eq 4698) { 'Criação de tarefa agendada' }
-        elseif ($Event.LogName -eq 'System' -and $Event.EventId -eq 7045) { 'Instalação de serviço' }
-        elseif ($Event.LogName -eq 'Security' -and $Event.EventId -eq 4625) { 'Falha de autenticação' }
-        elseif ($Event.LogName -eq 'Microsoft-Windows-TaskScheduler/Operational' -and $Event.EventId -eq 106) { 'Registro de tarefa agendada' }
-    }
-    else {
-        if ($Event.Message -match '(?i)\b(failed password|authentication failure)\b') { 'Falha de autenticação' }
-        if ($Event.Message -match '(?i)\buseradd\b.*\bnew user\b') { 'Criação de conta' }
-        if ($Event.Message -match '(?i)\b(?:install|upgrade)\s+[a-z0-9][a-z0-9+.-]+:[a-z0-9]+\s') { 'Alteração de pacote' }
-        if ($Event.Message -match '(?i)\bsudo\b.*(not in sudoers|authentication failure|COMMAND=/(?:usr/)?bin/(?:bash|sh)\b)') { 'Uso de sudo para revisão' }
-    }
-}
-
-function Write-CaseReport {
-    <#
-    .SYNOPSIS
-    Gera o relatório HTML com estado das fontes e sinais de triagem.
-    .PARAMETER Path
-    Arquivo HTML.
-    .PARAMETER Metadata
-    Dados e estado do caso.
-    .PARAMETER Indicators
-    Sinais extraídos dos registros.
-    .EXAMPLE
-    Write-CaseReport -Path $report -Metadata $case -Indicators $signals
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$Metadata,
-        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Indicators
-    )
-
-    $writer = [IO.StreamWriter]::new($Path,$false,$script:Utf8Bom)
-    try {
-        $writer.WriteLine('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Relatório forense</title><style>body{color:#162434;background:#f6f8fa;font:16px system-ui;margin:2rem}table{width:100%;border-collapse:collapse;background:white;margin-bottom:1.5rem}td,th{padding:.6rem;text-align:left;border:1px solid #ccd7e2;vertical-align:top;overflow-wrap:anywhere}th{background:#1d3d57;color:white}td{white-space:pre-wrap}</style>')
-        $caseName = [Net.WebUtility]::HtmlEncode([string]$Metadata.CaseName)
-        $hostName = [Net.WebUtility]::HtmlEncode([string]$Metadata.Host)
-        $writer.WriteLine("<h1>$caseName</h1><p>$hostName · $($Metadata.Platform) · $($Metadata.Status) · $($Metadata.EventCount) evento(s)</p>")
-        $writer.WriteLine('<h2>Etapas da coleta</h2><table><tr><th>Etapa</th><th>Fonte</th><th>Estado</th><th>Detalhe</th></tr>')
-        foreach ($step in $Metadata.Steps) {
-            $writer.Write('<tr>')
-            foreach ($field in 'Phase','Source','Status','Detail') {
-                $writer.Write('<td>' + [Net.WebUtility]::HtmlEncode([string]$step.$field) + '</td>')
-            }
-            $writer.WriteLine('</tr>')
-        }
-        $writer.WriteLine('</table><h2>Sinais para revisão humana</h2>')
-        $displayCount = [math]::Min(200,$Indicators.Count)
-        $writer.WriteLine("<p>Exibindo $displayCount de $($Indicators.Count) sinais. Consulte a linha do tempo para examinar os registros.</p>")
-        $writer.WriteLine('<table><tr><th>Hora UTC</th><th>Canal</th><th>Sinal</th><th>Mensagem</th></tr>')
-        foreach ($indicator in ($Indicators | Select-Object -First 200)) {
-            $writer.Write('<tr>')
-            foreach ($field in 'TimeCreatedUtc','LogName','Signal','Message') {
-                $writer.Write('<td>' + [Net.WebUtility]::HtmlEncode([string]$indicator.$field) + '</td>')
-            }
-            $writer.WriteLine('</tr>')
-        }
-        $writer.WriteLine('</table></html>')
-    }
-    finally { $writer.Dispose() }
-}
-
-function Add-CaseStep {
-    <#
-    .SYNOPSIS
-    Registra o resultado de uma etapa no manifesto e no log.
-    .PARAMETER Metadata
-    Manifesto em construção.
-    .PARAMETER Log
-    Log da coleta.
-    .PARAMETER Phase
-    Fase do pacote.
-    .PARAMETER Source
-    Identificador da fonte.
-    .PARAMETER Status
-    Estado da operação.
-    .PARAMETER Detail
-    Diagnóstico ou resultado.
-    .EXAMPLE
-    Add-CaseStep $case $log 'Eventos' 'System' 'Concluído' '3 eventos'
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][System.Collections.IDictionary]$Metadata,
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Log,
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Phase,
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Source,
-        [Parameter(Mandatory)][ValidateSet('Concluído','Vazio','Atenção','Falhou')][string]$Status,
-        [string]$Detail
-    )
-
-    $utc = [datetime]::UtcNow.ToString('o')
-    $entry = [pscustomobject]@{ Utc = $utc; Phase = $Phase; Source = $Source; Status = $Status; Detail = $Detail }
-    $Metadata.Steps.Add($entry)
-    $line = ('{0} [{1}] {2}/{3} {4}' -f $utc,$Status,$Phase,$Source,($Detail -replace '[\r\n]+',' '))
-    [IO.File]::AppendAllText($Log,$line + [Environment]::NewLine,$script:Utf8Bom)
-}
+Import-Module (Join-Path $PSScriptRoot '../Terminal/Terminal.Progress.psm1')
+Import-Module (Join-Path $PSScriptRoot 'CaseArtifacts.psm1')
 
 function Invoke-ForensicCollection {
     <#
@@ -239,10 +60,11 @@ function Invoke-ForensicCollection {
     }
     $providerPath = Join-Path (Join-Path $PSScriptRoot 'Providers') "Provider.$Platform.psm1"
     Import-Module -Name $providerPath
-    $planPath = Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'config') "Forensic.$Platform.psd1"
+    $planPath = Join-Path $PSScriptRoot "../../config/Forensic.$Platform.psd1"
     $plan = Import-PowerShellDataFile -LiteralPath $planPath
     $sources = @($plan.Sources | Where-Object { $Profile -eq 'Full' -or $Profile -in $_.Profiles })
     $collectors = @(& "Get-${Platform}ForensicCollector" | Where-Object { $_.Profiles.Count -eq 0 -or $Profile -eq 'Full' -or $Profile -in $_.Profiles })
+    $includeBrowsers = $Profile -in 'Access','Full'
 
     $stamp = [datetime]::UtcNow.ToString("yyyyMMdd-HHmmssfff'Z'",[cultureinfo]::InvariantCulture)
     $hostName = [Environment]::MachineName -replace '[^A-Za-z0-9._-]','_'
@@ -268,6 +90,7 @@ function Invoke-ForensicCollection {
         MaxEventsPerSource = $MaxEvents; EventCount = 0; Status = 'Em andamento'
         Steps = [Collections.Generic.List[object]]::new()
     }
+    if ($includeBrowsers) { $metadata.BrowserVisitCount = 0 }
     Write-CaseJson -Path $casePath -Value $metadata
     Write-CaseJson -Path (Join-Path $manifest 'tool-info.json') -Value @{
         Tool = 'LogHarvest'; ForensicSchema = 1; PowerShell = $PSVersionTable.PSVersion.ToString()
@@ -275,7 +98,10 @@ function Invoke-ForensicCollection {
 
     $rows = [Collections.Generic.List[object]]::new()
     $selectedBySource = @{}
+    $skippedSources = @{}
+    $channelStatus = @{}
     $total = $collectors.Count + $sources.Count * 2
+    if ($includeBrowsers) { $total++ }
     $completed = 0
     $progressArgs = @{ Activity = 'Análise Forense' }
     $terminal = $null
@@ -284,6 +110,7 @@ function Invoke-ForensicCollection {
             foreach ($collector in $collectors) { 'Voláteis / ' + $collector.Key }
             foreach ($source in $sources) { 'Eventos / ' + $source.Key }
             foreach ($source in $sources) { 'Brutos / ' + $source.Key }
+            if ($includeBrowsers) { 'Histórico de navegação' }
         )
         $terminal = New-LogHarvestProgress -Names $phaseNames -Ascii:$Ascii -Unit etapas
     }
@@ -298,14 +125,21 @@ function Invoke-ForensicCollection {
             $completed++
             $stageCount = 0
             $stageState = 'Done'
+            $warnings = @()
             try {
-                $read = $collector.Read
-                $snapshot = @(& $read)
-                $stageCount = $snapshot.Count
-                Write-CaseJson -Path (Join-Path $volatile "$($collector.Key).json") -Value @{
-                    CapturedUtc = [datetime]::UtcNow.ToString('o'); Data = $snapshot
+                if ($Platform -eq 'Windows') {
+                    $snapshot = Get-WindowsForensicInventory -Collector $collector -WarningAction SilentlyContinue -WarningVariable warnings
                 }
-                Add-CaseStep $metadata $log 'Voláteis' $collector.Key 'Concluído' "$($snapshot.Count) item(ns)"
+                else {
+                    $read = $collector.Read
+                    $snapshot = @{ Data = @(& $read) }
+                }
+                $snapshot.CapturedUtc = [datetime]::UtcNow.ToString('o')
+                $stageCount = $snapshot.Data.Count
+                Write-CaseJson -Path (Join-Path $volatile "$($collector.Key).json") -Value $snapshot
+                $detail = "$stageCount item(ns)"
+                if ($snapshot.ContainsKey('Method')) { $detail += " via $($snapshot.Method)" }
+                Add-CaseStep $metadata $log 'Voláteis' $collector.Key 'Concluído' $detail
             }
             catch [System.Management.Automation.PipelineStoppedException] { $stageState = $null; throw }
             catch { $stageState = 'Failed'; Add-CaseStep $metadata $log 'Voláteis' $collector.Key 'Falhou' $_.Exception.Message }
@@ -314,6 +148,7 @@ function Invoke-ForensicCollection {
                     Update-LogHarvestProgress -Session $terminal -Index ($completed - 1) -Phase $stageState -Count $stageCount
                 }
             }
+            foreach ($warning in $warnings) { Add-CaseStep $metadata $log 'Voláteis' $collector.Key 'Atenção' ([string]$warning) }
         }
 
         foreach ($source in $sources) {
@@ -329,12 +164,22 @@ function Invoke-ForensicCollection {
             $warnings = @()
             try {
                 $query = @{ Source = $source; Range = $Range; MaxEvents = $MaxEvents }
+                if ($Platform -eq 'Windows') {
+                    if (-not $channelStatus.ContainsKey($source.Channel)) {
+                        $channelStatus[$source.Channel] = Get-WindowsForensicSourceStatus -Channel $source.Channel
+                    }
+                    $query.ChannelStatus = $channelStatus[$source.Channel]
+                    if ($source.ContainsKey('Optional') -and $source.Optional -and $query.ChannelStatus.Missing) {
+                        $skippedSources[$source.Key] = 'Canal opcional inexistente neste host.'
+                        Add-CaseStep $metadata $log 'Eventos' $source.Key 'Ignorado' $skippedSources[$source.Key]
+                        continue
+                    }
+                }
                 $entries = @(& "Get-${Platform}ForensicEvent" @query -WarningAction SilentlyContinue -WarningVariable warnings)
                 if ($MaxEvents -gt 0 -and $entries.Count -gt $MaxEvents) {
                     $entries = @($entries | Sort-Object TimeCreated -Descending | Select-Object -First $MaxEvents)
                 }
                 $stageCount = $entries.Count
-                if ($Platform -eq 'Windows') { $selectedBySource[$source.Key] = $entries }
                 foreach ($event in $entries) {
                     if ($null -eq $event.TimeCreated) { continue }
                     $utc = ([datetime]$event.TimeCreated).ToUniversalTime()
@@ -354,6 +199,7 @@ function Invoke-ForensicCollection {
                         Account = $account; RemoteAddress = $address; Message = $event.Message
                     })
                 }
+                if ($Platform -eq 'Windows') { $selectedBySource[$source.Key] = $entries }
                 $status = 'Concluído'
                 if ($entries.Count -eq 0) { $status = 'Vazio' }
                 Add-CaseStep $metadata $log 'Eventos' $source.Key $status "$($entries.Count) evento(s)"
@@ -382,7 +228,13 @@ function Invoke-ForensicCollection {
             try {
                 $export = @{ Source = $source; Range = $Range; Directory = $raw }
                 if ($Platform -eq 'Windows') {
-                    if (-not $selectedBySource.ContainsKey($source.Key) -or $selectedBySource[$source.Key].Count -eq 0) {
+                    if (-not $selectedBySource.ContainsKey($source.Key)) {
+                        $reason = 'Exportação EVTX não executada porque a consulta da fonte falhou.'
+                        if ($skippedSources.ContainsKey($source.Key)) { $reason = $skippedSources[$source.Key] }
+                        Add-CaseStep $metadata $log 'Brutos' $source.Key 'Ignorado' $reason
+                        continue
+                    }
+                    if ($selectedBySource[$source.Key].Count -eq 0) {
                         Add-CaseStep $metadata $log 'Brutos' $source.Key 'Vazio' 'Sem registros selecionados para EVTX.'
                         continue
                     }
@@ -402,6 +254,34 @@ function Invoke-ForensicCollection {
                 }
             }
             foreach ($warning in $warnings) { Add-CaseStep $metadata $log 'Brutos' $source.Key 'Atenção' ([string]$warning) }
+        }
+
+        if ($includeBrowsers) {
+            if ($terminal) { Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting }
+            elseif (-not $Silent) { Write-Progress @progressArgs -Status 'Histórico de navegação' -PercentComplete ([int](100 * $completed / $total)) }
+            $visits = @()
+            $stageState = 'Done'
+            try {
+                Import-Module (Join-Path $PSScriptRoot 'BrowserHistory.psm1')
+                $browserResult = Get-ForensicBrowserHistory -Platform $Platform -Range $Range -MaxEvents $MaxEvents
+                $visits = $browserResult.Visits
+                foreach ($step in $browserResult.Steps) {
+                    Add-CaseStep $metadata $log 'Navegação' $step.Source $step.Status $step.Detail
+                    if ($step.Status -in 'Atenção','Falhou') { $stageState = 'Failed' }
+                }
+            }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch {
+                $stageState = 'Failed'
+                Add-CaseStep $metadata $log 'Navegação' 'Histórico de navegação' 'Falhou' $_.Exception.Message
+            }
+            $metadata.BrowserVisitCount = $visits.Count
+            Write-CaseJson -Path (Join-Path $eventsDir 'browser-history.json') -Value $visits
+            Write-CaseCsv -Path (Join-Path $eventsDir 'browser-history.csv') -Rows $visits `
+                -Columns TimeCreatedUtc,Browser,UserProfile,Profile,Database,VisitId,Url,Title
+            if ($terminal) {
+                Update-LogHarvestProgress -Session $terminal -Index $completed -Phase $stageState -Count $visits.Count
+            }
         }
 
         $ordered = @($rows | Sort-Object TimeCreatedUtc,LogName,EventId)
@@ -476,7 +356,10 @@ function Invoke-ForensicCollection {
         [IO.File]::WriteAllLines($hashPath,[string[]]$hashes,[Text.UTF8Encoding]::new($false))
     }
 
-    [pscustomobject]@{ Path = $root; EventCount = $metadata.EventCount; Status = $metadata.Status; HashFile = $hashPath }
+    [pscustomobject]@{
+        Path = $root; EventCount = $metadata.EventCount; BrowserVisitCount = $metadata['BrowserVisitCount']
+        Status = $metadata.Status; HashFile = $hashPath
+    }
 }
 
 Export-ModuleMember -Function Invoke-ForensicCollection

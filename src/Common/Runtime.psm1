@@ -189,7 +189,7 @@ function Resolve-LogHarvestOutputPath {
 function Get-LogHarvestOutputDirectory {
     <#
     .SYNOPSIS
-    Escolhe e valida o destino comum aos três modos de extração.
+    Escolhe e valida o destino da operação.
     .PARAMETER DefaultPath
     Pasta usada quando a entrada estiver vazia.
     .PARAMETER Path

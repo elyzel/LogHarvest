@@ -20,6 +20,18 @@
 
 Confira se a primeira extração gera um CSV por canal com eventos e se a segunda gera um único CSV com até três linhas de eventos. Verifique as colunas `RecordId` e `LogName`, a data em ISO 8601 e o SID em `UserId` quando o Windows o fornecer. Para comparar desempenho, faça três execuções de cada modo com os mesmos `-Start`, `-End`, `-LogType`, `-Format csv` e `-MaxEvents`. Compare as medianas com `Measure-Command` e o tamanho dos arquivos.
 
+### Regressão de consultas vazias e cobertura parcial
+
+Execute os scripts nos dois PowerShells do Windows. O primeiro usa fontes controladas para conferir continuidade, limite, ordenação, erro de acesso e cancelamento. O segundo consulta os logs locais em leitura, usa a consulta do commit-base e a consulta atual e reporta somente tempos, estados e contagens. Escolha um período fixo retido no canal System ao definir `-SystemStart` e `-SystemEnd`.
+
+```powershell
+.\tools\Test-EventQuery.ps1
+.\tools\Test-EventQuery.ps1 -Native
+.\tools\Measure-EventQuery.ps1
+```
+
+`-Native` consulta o log System, verifica a publicação de TXT e EVTX numa pasta temporária em `output` e exercita `All` com uma janela histórica vazia. Os resultados e os cenários pendentes estão em [Diagnóstico técnico](diagnostico.md).
+
 ## Coleta forense
 
 Execute um perfil com `-MaxEvents 3`, confira os cinco diretórios do pacote e valide os hashes. Em um host sem acesso a todas as fontes, confira os detalhes das etapas parciais no manifesto. [Comandos e validação SHA-256](coleta-forense.md#conferir-os-hashes)

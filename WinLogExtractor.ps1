@@ -316,7 +316,7 @@ try {
                     if ($exportStatus -eq 'Falhou') { $exitCode = 1 }
                     $summary = @(
                         if ($result.Cancelled) { 'Extração interrompida. Os arquivos já concluídos foram preservados.' }
-                        elseif ($result.Files.Count -eq 0 -and $result.Errors.Count -eq 0) { 'Nenhum evento encontrado para os filtros informados.' }
+                        elseif ($result.Files.Count -eq 0 -and $exportStatus -eq 'Completa') { 'Nenhum evento encontrado para os filtros informados.' }
                         if ($result.Files.Count -gt 0) {
                             $elapsed = $timer.Elapsed.TotalSeconds.ToString('N2', $culture)
                             "$($result.Events) evento(s) exportado(s) em $elapsed s."

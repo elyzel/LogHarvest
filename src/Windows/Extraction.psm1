@@ -74,6 +74,7 @@ function Invoke-WindowsLogExport {
             if ($levels.Count -gt 0) { $filters.Level = $levels }
             $query = @{ LogName = $source.LogName; Start = $Range.Start; End = $Range.End }
             $warnings = @()
+            $channelResults = @()
             $file = $null
             $details = [Collections.Generic.List[string]]::new()
             $state = 'Sem resultados'
@@ -100,7 +101,7 @@ function Invoke-WindowsLogExport {
             }
             Write-ToolLog -Path $LogPath -Level INFO -Message "Consultando '$($source.Key)' em $Format."
             try {
-                $events = @(Invoke-LogQuery @query @filters @onProgressArgs @channelArgs -MaxEvents $MaxEvents -Silent:($Silent -or $TerminalProgress) -SkipDetails:($Format -eq 'evtx') -Quick:$Quick -WarningVariable warnings)
+                $events = @(Invoke-LogQuery @query @filters @onProgressArgs @channelArgs -MaxEvents $MaxEvents -Silent:($Silent -or $TerminalProgress) -SkipDetails:($Format -eq 'evtx') -Quick:$Quick -WarningVariable warnings -ChannelResults ([ref]$channelResults))
                 if ($TerminalProgress) { Assert-LogHarvestContinue }
                 if ($events.Count -gt 0) {
                     if ($progress) { Update-LogHarvestProgress -Session $progress -Index $index -Phase Exporting -Count $events.Count }
@@ -113,8 +114,10 @@ function Invoke-WindowsLogExport {
                     Write-ToolLog -Path $LogPath -Level INFO -Message "$($events.Count) evento(s). Arquivo: $file"
                 }
                 else {
-                    $details.Add('Nenhum evento encontrado para os filtros informados.')
-                    Write-ToolLog -Path $LogPath -Level INFO -Message "Nenhum evento em '$($source.Key)'."
+                    $detail = if ($warnings.Count) { 'Nenhum evento publicado. A consulta teve limitações.' }
+                    else { 'Nenhum evento encontrado para os filtros informados.' }
+                    $details.Add($detail)
+                    Write-ToolLog -Path $LogPath -Level INFO -Message "$($source.Key). $detail"
                 }
                 if ($TerminalProgress) { Assert-LogHarvestContinue }
             }
@@ -132,8 +135,9 @@ function Invoke-WindowsLogExport {
             }
             finally {
                 if ($warnings.Count -and $state -in 'Completa','Sem resultados') {
-                    $state = if ($file) { 'Parcial' } else { 'Falhou' }
-                    $progressState = if ($file) { 'Partial' } else { 'Failed' }
+                    $readable = $file -or @($channelResults | Where-Object Status -in 'Completa','Sem resultados','Parcial').Count -gt 0
+                    $state = if ($readable) { 'Parcial' } else { 'Falhou' }
+                    $progressState = if ($readable) { 'Partial' } else { 'Failed' }
                 }
                 foreach ($warning in $warnings) {
                     $allWarnings.Add([string]$warning)
@@ -142,7 +146,7 @@ function Invoke-WindowsLogExport {
                 }
                 $history.Add([pscustomobject]@{
                     Source = "$($source.Nome) / $($Format.ToUpperInvariant())"
-                    Status = $state; Details = $details.ToArray(); Files = @($file | Where-Object { $_ })
+                    Status = $state; Details = $details.ToArray(); Files = @($file | Where-Object { $_ }); Channels = $channelResults
                 })
                 if ($progress -and $progressState) {
                     $count = if ($file) { $events.Count } else { 0 }
@@ -156,7 +160,7 @@ function Invoke-WindowsLogExport {
         for ($remaining = $history.Count; $remaining -lt $Sources.Count; $remaining++) {
             $history.Add([pscustomobject]@{
                 Source = "$($Sources[$remaining].Nome) / $($Format.ToUpperInvariant())"
-                Status = 'Não executada'; Details = @(); Files = @()
+                Status = 'Não executada'; Details = @(); Files = @(); Channels = @()
             })
         }
     }

@@ -18,6 +18,8 @@ No Windows, os três perfis incluem fontes do canal Segurança. Use um terminal 
 
 Quando o CIM falha, o coletor do Windows tenta APIs locais alternativas para conexões TCP, rede, serviços, usuários e grupos locais e informações do sistema. O inventário JSON registra `Method` e `PrimaryError` quando usa uma alternativa. Se algum dado continuar inacessível, o manifesto registra a falha ou a limitação. O estado `Vazio` indica que a leitura ocorreu e retornou zero resultados. `Ignorado` identifica um canal opcional ausente, como o Sysmon quando seu canal não existe, ou um EVTX que depende de uma consulta que falhou.
 
+No Windows, a consulta vazia de um canal habilitado é registrada como `Vazio`, e o EVTX correspondente fica sem registros para exportação. Restrições de consulta aparecem separadamente como falhas e o motivo fica no manifesto.
+
 | Diretório do caso | Conteúdo |
 | --- | --- |
 | `00_manifest` | `case.json`, `tool-info.json`, `collection.log` e `SHA256SUMS.txt`. No Windows, inclui `log-coverage.json` com estado e retenção dos canais consultados. |

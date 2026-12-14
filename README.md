@@ -28,3 +28,4 @@ pwsh -NoProfile -File ./LogHarvest.ps1
 - [Coleta forense](docs/coleta-forense.md) — perfis, pacote de evidências e conferência dos hashes.
 - [Arquitetura](docs/arquitetura.md) — responsabilidades, fluxo de dados e pontos de extensão.
 - [Verificação local](docs/verificacao.md) — testes de extração, regressão e coleta forense.
+- [Diagnóstico técnico e plano de evolução](docs/diagnostico.md) — cobertura, riscos, prioridades e medição.

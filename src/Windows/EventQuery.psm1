@@ -93,6 +93,8 @@ function Invoke-LogQuery {
     Inclui conta e endereço de origem dos eventos de logon de Segurança.
     .PARAMETER OnProgress
     Recebe o canal atual, a quantidade de canais e a contagem de eventos lidos.
+    .PARAMETER ChannelResults
+    Referência que recebe o estado, a contagem lida e os identificadores de erro de cada canal consultado.
     .EXAMPLE
     Invoke-LogQuery -LogName System -Start (Get-Date).AddHours(-1) -End (Get-Date) -MaxEvents 20
     #>
@@ -109,7 +111,8 @@ function Invoke-LogQuery {
         [switch]$Quick,
         [psobject]$ChannelStatus,
         [switch]$IncludeLogonContext,
-        [scriptblock]$OnProgress
+        [scriptblock]$OnProgress,
+        [ref]$ChannelResults
     )
 
     if ($Start -gt $End) { throw 'A data inicial deve ser anterior à data final.' }
@@ -141,6 +144,7 @@ function Invoke-LogQuery {
     }
 
     $events = [Collections.Generic.List[object]]::new()
+    $channelResultsList = [Collections.Generic.List[object]]::new()
     $sidCache = @{
         'S-1-5-18' = 'NT AUTHORITY\SYSTEM'
         'S-1-5-19' = 'NT AUTHORITY\LOCAL SERVICE'
@@ -167,8 +171,11 @@ function Invoke-LogQuery {
             $query = @{ FilterHashtable = $filter; Oldest = $channel.Oldest }
             if ($MaxEvents -gt 0 -and -not $channel.Oldest) { $query.MaxEvents = $MaxEvents }
 
+            $readErrors = @()
             try {
-                Get-WinEvent @query | ForEach-Object {
+                # Capture os erros do cmdlet por canal. No Windows PowerShell 5.1,
+                # tratar NoMatchingEventsFound apenas no catch do pipeline pode abortar All.
+                Get-WinEvent @query -ErrorAction SilentlyContinue -ErrorVariable +readErrors | ForEach-Object {
                     $event = $_
                     try {
                         $processed++
@@ -258,14 +265,28 @@ function Invoke-LogQuery {
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch [OperationCanceledException] { throw }
             catch {
-                if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') {
-                    $detail = $_.Exception.Message
-                    if ($_.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $detail = 'acesso negado' }
-                    elseif ($_.FullyQualifiedErrorId -like 'NoMatchingLogsFound,*') { $detail = 'canal inexistente ou removido' }
-                    $message = "Falha na consulta ao canal '$($channel.Name)' ($detail)."
-                    if (-not $allLogs) { throw [InvalidOperationException]::new($message, $_.Exception) }
-                    Write-Warning $message -WarningAction $warningAction
+                if ($readErrors -notcontains $_) { $readErrors = @($readErrors) + $_ }
+            }
+
+            $channelErrors = @($readErrors | Where-Object FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*')
+            if ($ChannelResults) {
+                $state = if ($channelErrors.Count) {
+                    if ($processed) { 'Parcial' } else { 'Falhou' }
                 }
+                elseif ($processed) { 'Completa' }
+                else { 'Sem resultados' }
+                $channelResultsList.Add([pscustomobject]@{
+                    Source = $channel.Name; Status = $state; RecordsRead = $processed
+                    ErrorIds = @($channelErrors | ForEach-Object FullyQualifiedErrorId)
+                })
+            }
+            foreach ($readError in $channelErrors) {
+                $detail = $readError.Exception.Message
+                if ($readError.Exception.GetBaseException() -is [UnauthorizedAccessException]) { $detail = 'acesso negado' }
+                elseif ($readError.FullyQualifiedErrorId -like 'NoMatchingLogsFound,*') { $detail = 'canal inexistente ou removido' }
+                $message = "Falha na consulta ao canal '$($channel.Name)' ($detail)."
+                if (-not $allLogs) { throw [InvalidOperationException]::new($message, $readError.Exception) }
+                Write-Warning $message -WarningAction $warningAction
             }
 
             # Mantém o limite global sem descartar um canal só pela ordem da enumeração.
@@ -278,6 +299,7 @@ function Invoke-LogQuery {
         $events | Sort-Object -Property TimeCreated, RecordId -Descending
     }
     finally {
+        if ($ChannelResults) { $ChannelResults.Value = $channelResultsList.ToArray() }
         if (-not $Silent -and -not $OnProgress) { Write-Progress -Activity 'Consultando eventos do Windows' -Completed }
     }
 }

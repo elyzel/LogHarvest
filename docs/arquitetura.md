@@ -23,6 +23,8 @@
 4. `EventExport.psm1` publica arquivos completos usando um temporário no mesmo diretório e reserva um nome disponível na publicação. CSV, TXT e HTML recebem as linhas formatadas à medida que são escritas. A consulta mantém os registros normalizados em memória para ordenar, e o JSON serializa o conjunto como uma lista.
 5. Para EVTX, a exportação usa `wevtutil` e confere os IDs dos registros no arquivo resultante antes de publicar.
 
+A consulta do Windows captura os erros de leitura por canal e classifica pelo identificador nativo. `NoMatchingEventsFound` encerra apenas a leitura vazia daquele canal. A extração agregada preserva os registros de outros canais quando há erros reais e guarda o estado de cada canal consultado em `ExportHistory[].Channels` no resultado da função. Os avisos continuam no diagnóstico operacional. [Diagnóstico e evolução](diagnostico.md) · [Microsoft Learn — Get-WinEvent](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.diagnostics/get-winevent?view=powershell-5.1)
+
 `-Quick` usa os mesmos filtros e a mesma ordenação. Durante a leitura, pula a renderização das descrições e do nome de exibição do nível, assim como a consulta às contas locais. O exportador inclui o identificador nativo do registro e usa a data em ISO 8601.
 
 ## Coleta forense e extensões

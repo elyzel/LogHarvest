@@ -77,6 +77,8 @@ O CSV usa UTF-8 com BOM e ponto e vírgula, separador de lista de português do 
 
 O diagnóstico interno é gravado em `output\WinLogExtractor.log` junto ao script, mesmo quando as exportações vão para outra pasta. A resolução de SID usa as contas locais. Quando um SID não é resolvido, o valor original é exportado. A opção `All` pula canais vazios, desabilitados ou inacessíveis e inclui o nome do canal em `LogName`.
 
+Um canal sem eventos no período permite que `All` continue nos demais. Se houver uma restrição e pelo menos um canal tiver sido consultado, o resultado agregado pode ser **Parcial** mesmo quando nenhuma linha foi publicada. Consulte os avisos para saber quais canais ficaram indisponíveis.
+
 ## Como adicionar um log
 
 Adicione uma entrada à lista `Logs` em [config/LogCatalog.psd1](../config/LogCatalog.psd1). A posição na lista define a ordem do menu.

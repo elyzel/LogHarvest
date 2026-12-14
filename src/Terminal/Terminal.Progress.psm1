@@ -96,7 +96,7 @@ function Update-LogHarvestProgress {
     param(
         [Parameter(Mandatory)][hashtable]$Session,
         [Parameter(Mandatory)][ValidateRange(0,2147483647)][int]$Index,
-        [Parameter(Mandatory)][ValidateSet('Starting','Reading','Exporting','Done','Failed')][string]$Phase,
+        [Parameter(Mandatory)][ValidateSet('Starting','Reading','Exporting','Done','Partial','Empty','Failed')][string]$Phase,
         [ValidateRange(0,2147483647)][int]$Count,
         [string]$Detail,
         [ValidateRange(-1,100)][int]$SubPercent = -1
@@ -116,9 +116,10 @@ function Update-LogHarvestProgress {
 
     $Session.LastDraw = $Session.Timer.ElapsedMilliseconds
     $total = $Session.Items.Count
-    $completed = @($Session.Items | Where-Object { $_.Phase -in 'Done','Failed' }).Count
+    $terminalPhases = 'Done','Partial','Empty','Failed'
+    $completed = @($Session.Items | Where-Object { $_.Phase -in $terminalPhases }).Count
     $unitFraction = 0
-    if ($Phase -eq 'Done' -or $Phase -eq 'Failed') { $SubPercent = 100 }
+    if ($Phase -in $terminalPhases) { $SubPercent = 100 }
     elseif ($SubPercent -gt 0) { $unitFraction = $SubPercent / 100 }
     $general = [int][math]::Floor(100 * ($completed + $unitFraction) / $total)
     $remaining = '—'
@@ -157,6 +158,8 @@ function Update-LogHarvestProgress {
                     $status = $entry.Count.ToString('N0',$culture) + (' ' + $countLabel)
                     $color = 'Green'
                 }
+                'Partial' { $mark = '!'; $status = "parcial ($($entry.Count.ToString('N0',$culture)) $countLabel)"; $color = 'Yellow' }
+                'Empty' { $mark = '-'; $status = 'sem resultados'; $color = 'Gray' }
                 'Failed' { $mark = '!'; $status = 'falhou'; $color = 'Yellow' }
                 'Exporting' { $mark = $lead; $status = 'exportando'; $color = 'Cyan' }
                 { $_ -in 'Starting','Reading' } { $mark = $lead; $status = 'em andamento'; $color = 'Cyan' }

@@ -25,7 +25,7 @@ Data final local do intervalo personalizado.
 .PARAMETER OutputPath
 Pasta local onde o pacote será criado.
 .PARAMETER MaxEvents
-Limite de eventos por fonte e de visitas por perfil de navegador. Zero mantém todos.
+Limite de eventos por fonte e, separadamente, de visitas e downloads por perfil de navegador. Zero mantém todos.
 .PARAMETER NoMenu
 Executa sem fazer perguntas.
 .PARAMETER Ascii
@@ -301,7 +301,9 @@ try {
                     }
                     $result = Invoke-ForensicCollection @settings
                     $visitCount = ''
-                    if ($null -ne $result.BrowserVisitCount) { $visitCount = " $($result.BrowserVisitCount) visita(s) de navegador." }
+                    if ($null -ne $result.BrowserVisitCount) {
+                        $visitCount = " $($result.BrowserVisitCount) visita(s) e $($result.BrowserDownloadCount) download(s) de navegador."
+                    }
                     Write-ToolLog -Path $diag -Level INFO -Message "Caso $caseIdentifier. Estado $($result.Status). Pacote $($result.Path).$visitCount"
                     $summary = @("Coleta $($result.Status.ToLowerInvariant()). $($result.EventCount) evento(s).$visitCount", $result.Path)
                     $folderToOpen = $result.Path

@@ -223,18 +223,31 @@ function Invoke-LogQuery {
                         if ($IncludeLogonContext) {
                             $entry.Account = ''
                             $entry.RemoteAddress = ''
-                            if ($entry.LogName -eq 'Security' -and $entry.Id -in 4624,4625) {
+                            $entry.PasswordAudit = $null
+                            if ($entry.LogName -eq 'Security' -and $entry.Id -in 4624,4625,4723,4724) {
                                 try {
                                     $xml = [xml]$event.ToXml()
+                                    $fields = @{}
                                     foreach ($field in $xml.SelectNodes('//*[local-name()="EventData"]/*[local-name()="Data"]')) {
-                                        switch ($field.GetAttribute('Name')) {
-                                            'TargetUserName' { $entry.Account = $field.InnerText }
-                                            'IpAddress' { $entry.RemoteAddress = $field.InnerText }
+                                        $name = $field.GetAttribute('Name')
+                                        if ($name -in 'TargetUserName','TargetDomainName','TargetUserSid','TargetSid',
+                                            'IpAddress','Status','SubStatus','LogonType','ProcessName','WorkstationName','AuthenticationPackageName') {
+                                            $fields[$name] = $field.InnerText
                                         }
+                                    }
+                                    $entry.Account = [string]$fields['TargetUserName']
+                                    $entry.RemoteAddress = [string]$fields['IpAddress']
+                                    if ($entry.Id -ne 4624) {
+                                        $fields['AuditSuccess'] = $false
+                                        if ($entry.Id -in 4723,4724) {
+                                            $success = [long][Diagnostics.Eventing.Reader.StandardEventKeywords]::AuditSuccess
+                                            $fields['AuditSuccess'] = ($event.Keywords -band $success) -ne 0
+                                        }
+                                        $entry.PasswordAudit = $fields
                                     }
                                 }
                                 catch [System.Management.Automation.PipelineStoppedException] { throw }
-                                catch { Write-Verbose 'Contexto de logon do evento indisponível.' }
+                                catch { Write-Verbose 'Contexto de autenticação do evento indisponível.' }
                             }
                         }
                         $events.Add([pscustomobject]$entry)

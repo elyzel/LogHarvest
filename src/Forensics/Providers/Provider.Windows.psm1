@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '../../Windows/EventQuery.psm1')
 Import-Module (Join-Path $PSScriptRoot '../../Windows/EventExport.psm1')
+Import-Module (Join-Path $PSScriptRoot 'WindowsInventory.psm1')
 
 function Get-TcpSnapshotFromNetstat {
     $lines = @(& (Join-Path $env:SystemRoot 'System32/netstat.exe') -ano 2>&1)
@@ -160,12 +161,7 @@ function Get-WindowsForensicCollector {
         Read = { Get-NetTCPConnection -ErrorAction Stop | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort,State,OwningProcess }
         Fallback = @{ Method = 'netstat -ano'; Read = { Get-TcpSnapshotFromNetstat } }
     }
-    @{ Key = 'processos'; Profiles = @('Persistence'); Read = {
-        try { Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate }
-        catch [Microsoft.Management.Infrastructure.CimException] {
-            Get-Process | Select-Object @{n='ProcessId';e={$_.Id}},Name,@{n='ExecutablePath';e={$_.Path}}
-        }
-    } }
+    @{ Key = 'processos'; Profiles = @('Persistence'); Read = { Get-WindowsProcessEvidence } }
     @{ Key = 'sessoes'; Profiles = @('Access'); Read = {
         $rows = & (Join-Path $env:SystemRoot 'System32\quser.exe') 2>&1
         if ($LASTEXITCODE -ne 0) { throw "quser retornou $LASTEXITCODE. $($rows -join ' ')" }
@@ -251,6 +247,7 @@ function Get-WindowsForensicCollector {
     @{ Key = 'antivirus'; Profiles = @('Persistence'); Read = {
         Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop | Select-Object displayName,productState
     } }
+    Get-WindowsAdditionalCollector
 }
 
 function Get-WindowsForensicSourceStatus {
@@ -314,5 +311,41 @@ function Export-WindowsForensicRaw {
     Export-LogEvent @filter -Events $Events -LogType $Source.Key -Directory $Directory -Format evtx
 }
 
+function Get-WindowsLogCoverage {
+    param([string[]]$Channels, [datetime]$RequestedStart)
+
+    foreach ($channel in ($Channels | Sort-Object -Unique)) {
+        $configuration = $null
+        $oldest = $null
+        try {
+            $configuration = Get-WinEvent -ListLog $channel -ErrorAction Stop
+            $info = [Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession.GetLogInformation($channel, 'LogName')
+            $oldestTime = $null
+            $oldestError = $null
+            if ($configuration.IsEnabled -and $info.RecordCount -gt 0) {
+                try {
+                    $oldest = Get-WinEvent -LogName $channel -Oldest -MaxEvents 1 -ErrorAction Stop
+                    if ($oldest.TimeCreated) { $oldestTime = $oldest.TimeCreated.ToUniversalTime() }
+                }
+                catch [System.Management.Automation.PipelineStoppedException] { throw }
+                catch { $oldestError = $_.Exception.Message }
+            }
+            [pscustomobject][ordered]@{
+                Channel = $channel; Enabled = $configuration.IsEnabled; Records = $info.RecordCount
+                FileSize = $info.FileSize; MaximumSize = $configuration.MaximumSizeInBytes; LogMode = $configuration.LogMode.ToString()
+                OldestRecordNumber = $info.OldestRecordNumber; OldestEventUtc = $oldestTime
+                OldestAfterRequestedStart = $(if ($null -ne $oldestTime) { $oldestTime -gt $RequestedStart.ToUniversalTime() })
+                Error = $oldestError
+            }
+        }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { [pscustomobject]@{ Channel = $channel; Error = $_.Exception.Message } }
+        finally {
+            if ($oldest) { $oldest.Dispose() }
+            if ($configuration) { $configuration.Dispose() }
+        }
+    }
+}
+
 Export-ModuleMember -Function Get-WindowsForensicCollector,Get-WindowsForensicInventory,
-    Get-WindowsForensicSourceStatus,Get-WindowsForensicEvent,Export-WindowsForensicRaw
+    Get-WindowsForensicSourceStatus,Get-WindowsForensicEvent,Export-WindowsForensicRaw,Get-WindowsLogCoverage

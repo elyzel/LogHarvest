@@ -103,6 +103,67 @@ function Get-UbuntuForensicCollector {
     @{ Key = 'armazenamento'; Profiles = @(); Read = {
         Invoke-UbuntuInventory 'df' @('-P','-l')
     } }
+    @{ Key = 'clock'; Profiles = @(); Read = { Invoke-UbuntuInventory 'timedatectl' @('status','--no-pager') } }
+    @{ Key = 'kernel-modules'; Profiles = @('Persistence'); Read = {
+        Get-Content -LiteralPath '/proc/modules' -ErrorAction Stop
+    } }
+    @{ Key = 'shadow-metadata'; Profiles = @('Access'); Read = {
+        Invoke-UbuntuInventory 'stat' @('--format=%n %a %u %g %s %y %z','/etc/shadow')
+    } }
+    @{ Key = 'package-integrity'; Profiles = @('Persistence'); Read = {
+        Invoke-UbuntuInventory 'dpkg' @('-V')
+    } }
+    foreach ($firewall in 'ufw','iptables','nft') {
+        if (-not (Get-Command $firewall -CommandType Application -ErrorAction SilentlyContinue)) { continue }
+        $arguments = switch ($firewall) { 'ufw' { 'status','verbose' }; 'iptables' { '-S' }; 'nft' { 'list','ruleset' } }
+        $invokeInventory = Get-Command Invoke-UbuntuInventory -CommandType Function
+        $readFirewall = { & $invokeInventory $firewall $arguments }.GetNewClosure()
+        @{ Key = "firewall-$firewall"; Profiles = @('Access'); Read = $readFirewall }
+    }
+    if ((Get-Command docker -CommandType Application -ErrorAction SilentlyContinue) -and
+        (Test-Path -LiteralPath '/var/run/docker.sock')) {
+        @{ Key = 'containers'; Profiles = @('Persistence'); Read = {
+            Invoke-UbuntuInventory 'docker' @('--host','unix:///var/run/docker.sock','ps','-a','--no-trunc','--format','{{json .}}')
+        } }
+        @{ Key = 'container-logs'; Profiles = @('Persistence'); Read = {
+            param($Range, [int]$MaxEvents)
+            $connection = @('--host','unix:///var/run/docker.sock')
+            $ids = @(Invoke-UbuntuInventory 'docker' ($connection + @('ps','-aq','--no-trunc')))
+            $start = $Range.Start.ToUniversalTime().ToString('o')
+            $end = $Range.End.ToUniversalTime().ToString('o')
+            $limit = @()
+            if ($MaxEvents -gt 0) { $limit = @('--tail',[string]$MaxEvents) }
+            foreach ($id in $ids) {
+                if ($id -notmatch '^[a-f0-9]{64}$') { continue }
+                try {
+                    $lines = @(Invoke-UbuntuInventory 'docker' ($connection + @('logs','--timestamps','--since',$start,'--until',$end) + $limit + $id))
+                    [pscustomobject]@{ ContainerId = $id; Lines = [string[]]$lines }
+                }
+                catch [System.Management.Automation.PipelineStoppedException] { throw }
+                catch { Write-Warning "Logs do contêiner $id indisponíveis. $($_.Exception.Message)" }
+            }
+        } }
+    }
+    @{ Key = 'temporary-files'; Profiles = @('Persistence'); Read = {
+        param($Range)
+        $start = $Range.Start.ToUniversalTime()
+        $end = $Range.End.ToUniversalTime()
+        foreach ($path in '/tmp','/var/tmp','/dev/shm') {
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+            Get-ChildItem -LiteralPath $path -Recurse -Depth 2 -File -Force -ErrorAction SilentlyContinue -ErrorVariable scanErrors |
+                Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                    $_.LastWriteTimeUtc -ge $start -and $_.LastWriteTimeUtc -le $end } |
+                Select-Object FullName,Length,CreationTimeUtc,LastWriteTimeUtc,UnixFileMode
+            foreach ($scanError in $scanErrors) { Write-Warning $scanError.ToString() }
+        }
+    } }
+    @{ Key = 'suid-sgid'; Profiles = @('Persistence'); Read = {
+        foreach ($path in '/usr/bin','/usr/sbin','/usr/local/bin','/usr/local/sbin') {
+            if (Test-Path -LiteralPath $path -PathType Container) {
+                Invoke-UbuntuInventory 'find' @($path,'-xdev','-type','f','-perm','/6000','-printf','%m %u %g %p\n')
+            }
+        }
+    } }
 }
 
 function Get-UbuntuLogFile {

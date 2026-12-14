@@ -20,10 +20,10 @@ Quando o CIM falha, o coletor do Windows tenta APIs locais alternativas para con
 
 | Diretório do caso | Conteúdo |
 | --- | --- |
-| `00_manifest` | `case.json`, `tool-info.json`, `collection.log` e `SHA256SUMS.txt`. |
+| `00_manifest` | `case.json`, `tool-info.json`, `collection.log` e `SHA256SUMS.txt`. No Windows, inclui `log-coverage.json` com estado e retenção dos canais consultados. |
 | `01_volatile` | Inventários locais, com horário UTC de captura. |
-| `02_events` | Eventos normalizados em CSV e JSON, com horários UTC e local. Os perfis Completo e Acesso incluem `browser-history.csv` e `browser-history.json`. |
-| `03_raw` | EVTX por fonte no Windows. Journal export, logs de texto e registros `last`/`lastb` quando disponíveis no Ubuntu. |
+| `02_events` | Eventos normalizados em CSV e JSON. Completo e Acesso incluem arquivos `browser-history` e `browser-downloads` nos dois formatos, além de `browser-context.json`. |
+| `03_raw` | EVTX no Windows. Journal, logs de texto e registros `last`/`lastb` no Ubuntu. O subdiretório `artifacts` guarda arquivos adicionais e `index.json` com origem e critério temporal. |
 | `04_report` | Linha do tempo ordenada por UTC e relatório HTML com sinais para revisão humana. |
 
 O plano usa como referência os inventários e as fontes dos scripts de coleta de incidente de Windows 10/11 e Ubuntu 24.04. Os catálogos ficam em `config/Forensic.Windows.psd1` e `config/Forensic.Ubuntu.psd1`. A coleta preserva impressões digitais de chaves SSH quando disponíveis. O pacote pode conter dados pessoais e conteúdo sensível dos próprios logs. Guarde-o em um destino com acesso restrito, de preferência em um volume dedicado ao caso.
@@ -43,7 +43,55 @@ A lista de caminhos fica em [config/Forensic.Browsers.psd1](../config/Forensic.B
 
 Cada linha representa uma visita persistida e contém data em UTC, navegador, diretório do usuário, perfil, caminho da base, ID da visita, URL e título armazenado. O SQLite aplica o início e o fim inclusivos ao horário da visita. Se `-MaxEvents` for positivo, ficam as visitas mais recentes de cada base no intervalo. Os arquivos são ordenados por horário UTC e incluídos em `SHA256SUMS.txt`. O relatório e o manifesto mostram a contagem de visitas separada da contagem dos eventos do sistema.
 
-O pacote exporta as visitas filtradas, incluindo as visíveis no WAL quando o SQLite consegue ler a base aberta. A cobertura se limita às visitas que o perfil ainda conserva, inclusive visitas sincronizadas quando gravadas localmente. Bancos completos, cookies, senhas e registros exclusivos de download ficam fora da exportação. URLs e títulos podem conter dados pessoais. [SQLite em modo WAL](https://www.sqlite.org/wal.html)
+As visitas e os downloads podem incluir registros visíveis no WAL quando o SQLite consegue ler a base aberta. Os resultados dependem do histórico que o perfil ainda conserva, inclusive dados sincronizados quando gravados localmente. URLs, termos e caminhos podem conter dados pessoais. [SQLite em modo WAL](https://www.sqlite.org/wal.html)
+
+### Downloads e contexto do navegador
+
+- **Chromium, Chrome, Edge, Brave, Vivaldi, Opera e Opera GX**. Registra início, término disponível, URL inicial e final da cadeia de redirecionamentos, destino, estado nativo e tamanhos disponíveis. [Esquema de downloads do Chromium](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/history/core/browser/download_database.cc)
+- **Firefox**. Registra as visitas de download do Places. Usa as anotações de destino e metadados quando compatíveis com o registro mais recente da URL. Os campos ficam vazios para registros anteriores ou sem anotação atribuível. [Implementação do histórico de downloads do Firefox](https://raw.githubusercontent.com/mozilla/gecko-dev/master/toolkit/components/downloads/DownloadHistory.sys.mjs)
+- **Período e limite**. O início do download deve estar no intervalo inclusivo, em UTC. O término é um campo descritivo e pode cair depois do fim selecionado. `-MaxEvents` limita separadamente os downloads e as visitas mais recentes por base.
+- **Contexto**. Favoritos do Chromium e Firefox são selecionados pela data de criação. Termos do Chromium têm como referência a última visita associada no intervalo. Arquivos de sessões e abas são inventariados pela última gravação, com nome, caminho e tamanho. Extensões são um inventário atual. No Chromium, a presença de uma versão na pasta do perfil indica que ela foi encontrada. No Firefox, o inventário inclui o estado ativo informado pelo navegador.
+
+## Como interpretar o progresso
+
+**Parcial** indica que uma ou mais fontes ficaram indisponíveis. As fontes acessíveis continuam sendo coletadas e os detalhes das restrições ficam em `00_manifest/collection.log`. **Sem resultados** indica que a etapa terminou sem encontrar itens elegíveis. **Falhou** indica que a etapa encontrou um erro impeditivo ou que todas as consultas da etapa falharam.
+
+## Inventário de armazenamento de credenciais
+
+Os perfis **Completo** e **Acesso e autenticação** incluem `01_volatile/credential-storage.json`. O coletor observa a presença dos repositórios padrão nos perfis de navegadores do catálogo e nos locais conhecidos do Git, do Gerenciador de Credenciais do Windows e do GNOME Keyring no Ubuntu. No Windows, registra separadamente as políticas locais de Chrome, Edge e Firefox na máquina e na conta que executou a coleta. São observações do estado atual, independentes do período de eventos. [Política do Chrome](https://chromeenterprise.google/intl/en_ca/policies/password-manager-enabled/) · [Política do Edge](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/passwordmanagerenabled) · [Política do Firefox](https://mozilla.github.io/policy-templates/#offertosavelogins)
+
+| Campo ou estado | Interpretação |
+| --- | --- |
+| `PresentIndicators` | Quantidade de repositórios ou diretórios encontrados, que também podem estar vazios. |
+| `Unavailable`, `SkippedLink`, `UnexpectedType` | Verificação inconclusiva por acesso, link ou tipo de objeto inesperado. |
+| `NotFound` | O caminho padrão do Git ou do gerenciador do sistema estava ausente. O inventário de navegadores lista indicadores encontrados ou inconclusivos. |
+| `WindowsPolicies` | Valores de política local classificados como habilitado, desabilitado, ausente ou inconclusivo. A configuração efetiva pode depender de outras políticas. |
+
+O inventário usa metadados de arquivos e diretórios e lê apenas valores conhecidos de política no Registro. O JSON contém rótulos de armazenamento, perfis e estados. Senhas, tokens, blobs criptografados, chaves e cópias dos repositórios ficam fora deste inventário. Para confirmar itens existentes, use a interface autenticada do gerenciador correspondente. Ao ampliar a cobertura, mantenha uma lista explícita de aplicativos e campos permitidos. Use gerenciadores aprovados para substituir o armazenamento em texto simples do Git. [Gerenciador de Credenciais do Windows](https://support.microsoft.com/en-us/windows/security/credential-manager-in-windows) · [Git credential-store](https://git-scm.com/docs/git-credential-store) · [GNOME Keyring](https://github.com/GNOME/gnome-keyring/blob/main/README)
+
+### Falhas após troca de senha no Windows
+
+Nos perfis **Completo** e **Acesso e autenticação**, `02_events/password-change-auth-failures.json` lista falhas **4625** com código de senha incorreta `0xC000006A` nos logons de rede (3), em lote (4) ou de serviço (5). O relatório associa cada falha à última troca ou redefinição bem-sucedida **4723/4724** anterior observada no período, pelo SID ou, quando o SID da falha estiver ausente, pelo domínio e pela conta. Ele registra a estação, o IP e o processo conforme disponíveis no evento. Falhas sem troca anterior observada aparecem com os campos de troca vazios. [Falha de logon](https://learn.microsoft.com/windows/security/threat-protection/auditing/event-4625) · [Auditoria de gerenciamento de contas](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/audit-user-account-management)
+
+É um indício para investigar credenciais desatualizadas em serviços, tarefas e clientes de rede. Um logon de rede também pode partir de uma ação manual. A cobertura depende da auditoria, do acesso ao canal Segurança, do intervalo e do limite de eventos por fonte. Para contas de domínio, o registro da troca pode estar no controlador de domínio. Para logins de sites e aplicações, a evidência pode estar nos logs do serviço autenticador ou provedor de identidade.
+
+## Cobertura dos artefatos complementares
+
+| Fonte | Cobertura e período |
+| --- | --- |
+| Windows, atividade de usuário | LNK Recent, Jump Lists, Prefetch, metadados `$I` da lixeira do volume do sistema e transcripts nos diretórios padrão são selecionados pela última gravação do arquivo. PSReadLine e `setupapi.dev.log*` são copiados inteiros. |
+| Windows, bancos e Registro | Amcache, SRUM e arquivos `ActivitiesCache.db*` são cópias de arquivos disponíveis no momento da coleta. ShimCache, BAM/DAM, UserAssist, RunMRU, OpenSavePidlMRU, ShellBags e USB usam leitura seletiva do Registro. Os hives de usuário precisam estar carregados. A profundidade das chaves está definida nos coletores. |
+| Windows, persistência e rede | Inclui caminhos de serviço, Run/RunOnce, assinaturas WMI, Winlogon, IFEO, AppInit, pastas Startup, registros COM do usuário atual, BITS do usuário atual, XML de tarefas, ARP, rotas, firewall, hosts, SMB, unidades mapeadas, perfis Wi-Fi sem chaves e proxy. São inventários atuais. |
+| Windows, processos e contexto operacional | Registra linha de comando e PID pai quando disponíveis via CIM, módulos acessíveis, SHA-256 e estado da assinatura do executável local. Também inclui lista de shadow copies, política de auditoria e estado do serviço de hora. O arquivo de cobertura registra tamanho e evento mais antigo por canal quando possível. Um evento mais antigo posterior ao início é informação de retenção. |
+| Windows, eventos adicionais | DriverFrameworks, Kernel-PnP, Firewall, WinRM, SMB, DNS Client, BITS, AppLocker, Code Integrity e Application Experience entram no catálogo como canais opcionais. As consultas usam o período do caso. |
+| Ubuntu, atividade e configuração | Históricos bash/zsh/vim/less, `authorized_keys`, `known_hosts`, configurações SSH/sudo, `passwd`, `group`, cron, at, rc.local, systemd e `ld.so.preload`. O conteúdo é copiado inteiro nos caminhos previstos. De `shadow`, entram apenas metadados do arquivo. |
+| Ubuntu, aplicações e sistema | Journal selecionado pelo período. Logs conhecidos de aplicações, auditoria e rotações são preservados inteiros. O inventário inclui firewall, módulos do kernel, hora do sistema e resultado de `dpkg -V`. O perfil Persistência consulta o Docker pelo socket local padrão, inclui o inventário e solicita os logs de cada contêiner no intervalo, quando o driver permite leitura. [Opções de tempo do Docker](https://docs.docker.com/reference/cli/docker/container/logs/) |
+| Ubuntu, arquivos e área de trabalho | Metadados de arquivos modificados em `/tmp`, `/var/tmp` e `/dev/shm`, com profundidade limitada. SUID/SGID em diretórios de binários, favoritos recentes da área de trabalho em XBEL e metadados da lixeira gráfica. |
+| Proveniência | O manifesto indica a conta da aquisição. `tool-info.json` registra os hashes dos scripts, módulos e configurações, e `SHA256SUMS.txt` cobre os arquivos do caso. |
+
+Os critérios `LastWriteUtc`, `WholeFile` e `Snapshot` ficam registrados no índice. A última gravação é um filtro de arquivo. Ela pode divergir da data da atividade registrada dentro dele. Cópias de bases em uso dependem das permissões e do estado dos arquivos. Arquivos que mudam durante a cópia são descartados e sinalizados. Uma cópia de Amcache, SRUM ou ActivitiesCache pode precisar de aquisição offline para análise consistente.
+
+A cobertura pendente inclui aquisição offline de hives completos, `$MFT`, `$UsnJrnl`, `$LogFile`, conteúdo excluído da lixeira, RAM, pagefile e hiberfil. Também permanecem pendentes a interpretação temporal interna de Amcache, SRUM, ActivitiesCache e das entradas binárias do Registro, conteúdo de sessões e abas restauráveis, metadados de logins e cache de navegadores, varredura do volume inteiro, medição independente do desvio do relógio, linha de comando exata da aquisição e assinatura do manifesto. Cookies, senhas, chaves privadas e chaves Wi-Fi ficam fora da coleta.
 
 ### Conferir os hashes
 

@@ -129,6 +129,19 @@ function Write-CaseReport {
         if ($Metadata.Contains('BrowserVisitCount')) {
             $writer.WriteLine("<p>$($Metadata.BrowserVisitCount) visita(s) de navegador. <a href=`"../02_events/browser-history.csv`">Histórico de navegação (CSV)</a></p>")
         }
+        if ($Metadata.Contains('BrowserDownloadCount')) {
+            $writer.WriteLine("<p>$($Metadata.BrowserDownloadCount) download(s) de navegador. <a href=`"../02_events/browser-downloads.csv`">Downloads (CSV)</a></p>")
+        }
+        if ($Metadata.Contains('CredentialStorageIndicators')) {
+            $writer.WriteLine("<p>$($Metadata.CredentialStorageIndicators) indicador(es) de armazenamento. <a href=`"../01_volatile/credential-storage.json`">Inventário de armazenamento de credenciais (JSON)</a></p>")
+        }
+        if ($Metadata.Contains('PasswordChangeAudit')) {
+            $audit = $Metadata.PasswordChangeAudit
+            $writer.WriteLine("<p>$($audit.FailuresAfterObservedChange) de $($audit.RelevantFailures) falha(s) por senha incorreta após troca observada. <a href=`"../02_events/password-change-auth-failures.json`">Revisar falhas de autenticação (JSON)</a></p>")
+        }
+        if ($Metadata.Contains('FileArtifactCount') -and $Metadata.FileArtifactCount -gt 0) {
+            $writer.WriteLine("<p>$($Metadata.FileArtifactCount) arquivo(s) forense(s). <a href=`"../03_raw/artifacts/index.json`">Índice de artefatos (JSON)</a></p>")
+        }
         $writer.WriteLine('<h2>Etapas da coleta</h2><table><tr><th>Etapa</th><th>Fonte</th><th>Estado</th><th>Detalhe</th></tr>')
         foreach ($step in $Metadata.Steps) {
             $writer.Write('<tr>')

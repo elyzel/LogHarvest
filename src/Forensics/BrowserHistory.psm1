@@ -1,6 +1,8 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+Import-Module (Join-Path $PSScriptRoot 'UserProfiles.psm1')
+
 $script:HistoryQueries = @{
     Chromium = @{
         File = 'History'
@@ -25,107 +27,69 @@ ORDER BY v.visit_date DESC, v.id DESC
     }
 }
 
-function Get-BrowserHome {
-    param([string]$Platform)
-
-    $currentHome = [Environment]::GetFolderPath('UserProfile')
-    if ($currentHome) { $currentHome }
-    if ($Platform -eq 'Windows') {
-        try { $profiles = Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop }
-        catch [System.Management.Automation.PipelineStoppedException] { throw }
-        catch { Write-Warning "Falha ao listar os perfis do Windows. $($_.Exception.Message)"; return }
-        foreach ($profile in $profiles) {
-            try { $path = Get-ItemPropertyValue -LiteralPath $profile.PSPath -Name ProfileImagePath -ErrorAction Stop }
-            catch [System.Management.Automation.PipelineStoppedException] { throw }
-            catch { Write-Warning "Falha ao ler o registro do perfil '$($profile.PSChildName)'. $($_.Exception.Message)"; continue }
-            if ($path) { [Environment]::ExpandEnvironmentVariables($path) }
-        }
-    }
-    else {
-        try { $accounts = Get-Content -LiteralPath '/etc/passwd' -ErrorAction Stop }
-        catch [System.Management.Automation.PipelineStoppedException] { throw }
-        catch { Write-Warning "Falha ao listar as contas locais do Ubuntu. $($_.Exception.Message)"; return }
-        foreach ($line in $accounts) {
-            $fields = $line.Split(':')
-            $uid = 0
-            if ($fields.Count -eq 7 -and [int]::TryParse($fields[2], [ref]$uid) -and
-                ($uid -eq 0 -or ($uid -ge 1000 -and $uid -ne 65534)) -and $fields[5].StartsWith('/')) {
-                $fields[5]
-            }
-        }
-    }
+$script:DownloadQueries = @{
+    Chromium = @'
+WITH chain AS ({2})
+SELECT d.id, d.start_time, d.end_time, '~' || d.target_path AS target,
+       d.received_bytes, d.total_bytes, d.state,
+       '~' || (SELECT url FROM chain WHERE id = d.id ORDER BY chain_index LIMIT 1) AS url,
+       '~' || (SELECT url FROM chain WHERE id = d.id ORDER BY chain_index DESC LIMIT 1) AS final_url
+FROM downloads AS d
+WHERE d.start_time BETWEEN {0} AND {1} AND d.start_time > 0
+ORDER BY d.start_time DESC, d.id DESC
+'@
+    Firefox = @'
+WITH annotations AS ({2}), selected AS (
+    SELECT v.id, v.visit_date AS start_time, p.url,
+           CASE WHEN NOT EXISTS (
+               SELECT 1 FROM moz_historyvisits n
+               WHERE n.place_id = v.place_id AND n.visit_type = 7
+               AND (n.visit_date > v.visit_date OR (n.visit_date = v.visit_date AND n.id > v.id))
+           ) THEN v.place_id END AS annotated_place
+    FROM moz_historyvisits v JOIN moz_places p ON p.id = v.place_id
+    WHERE v.visit_type = 7 AND v.visit_date BETWEEN {0} AND {1}
+), details AS (
+    SELECT s.*,
+           (SELECT content FROM annotations a WHERE a.place_id = s.annotated_place
+              AND a.name = 'downloads/destinationFileURI' AND a.changed >= s.start_time
+              ORDER BY a.changed DESC, a.id DESC LIMIT 1) AS target,
+           (SELECT content FROM annotations a WHERE a.place_id = s.annotated_place
+              AND a.name = 'downloads/metaData' AND a.changed >= s.start_time
+              ORDER BY a.changed DESC, a.id DESC LIMIT 1) AS meta
+    FROM selected s
+)
+SELECT id, start_time, '~' || url AS url, NULL AS final_url, '~' || target AS target,
+       CASE WHEN json_valid(meta) THEN CAST(json_extract(meta, '$.endTime') AS INTEGER) * 1000 END AS end_time,
+       CASE WHEN json_valid(meta) THEN json_extract(meta, '$.state') END AS state,
+       CASE WHEN json_valid(meta) THEN json_extract(meta, '$.fileSize') END AS total_bytes,
+       NULL AS received_bytes
+FROM details
+ORDER BY start_time DESC, id DESC
+'@
 }
 
 function Get-HistoryDatabase {
     [CmdletBinding()]
     param([string]$Platform, [hashtable[]]$Browsers)
 
-    $comparison = if ($Platform -eq 'Windows') { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
-    $seenHomes = [Collections.Generic.HashSet[string]]::new($comparison)
-    $seenFiles = [Collections.Generic.HashSet[string]]::new($comparison)
-    $currentHome = [Environment]::GetFolderPath('UserProfile')
-
-    foreach ($homePath in Get-BrowserHome -Platform $Platform) {
-        if (-not $seenHomes.Add($homePath)) { continue }
-        try { $homeFolder = Get-Item -LiteralPath $homePath -ErrorAction Stop }
-        catch [System.Management.Automation.ItemNotFoundException] { continue }
+    $seen = [Collections.Generic.HashSet[string]]::new((Get-ForensicProfileComparison $Platform))
+    $homes = @(Get-ForensicUserProfile -Platform $Platform)
+    foreach ($profile in Get-ForensicBrowserProfile -UserProfiles $homes -Browsers $Browsers) {
+        $fileName = $script:HistoryQueries[$profile.Engine].File
+        $path = [IO.Path]::Combine($profile.Directory, $fileName)
+        try { $attributes = Get-ForensicPathAttributes -Path $path }
         catch [System.Management.Automation.PipelineStoppedException] { throw }
-        catch { Write-Warning "Falha ao inspecionar '$homePath'. $($_.Exception.Message)"; continue }
-        if (-not $homeFolder.PSIsContainer) { continue }
-
-        $bases = @{
-            Home = $homeFolder.FullName
-            Local = Join-Path $homeFolder.FullName 'AppData/Local'
-            Roaming = Join-Path $homeFolder.FullName 'AppData/Roaming'
-            Config = Join-Path $homeFolder.FullName '.config'
-        }
-        if ($comparison.Equals($homePath, $currentHome)) {
-            if ($Platform -eq 'Windows') {
-                if ($env:LOCALAPPDATA) { $bases.Local = $env:LOCALAPPDATA }
-                if ($env:APPDATA) { $bases.Roaming = $env:APPDATA }
-            }
-            elseif ([IO.Path]::IsPathRooted([string]$env:XDG_CONFIG_HOME)) { $bases.Config = $env:XDG_CONFIG_HOME }
-        }
-        foreach ($browser in $Browsers) {
-            $fileName = $script:HistoryQueries[$browser.Engine].File
-            foreach ($relative in $browser.Paths) {
-                $path = Join-Path $bases[$browser.Base] $relative
-                try {
-                    $root = Get-Item -LiteralPath $path -ErrorAction Stop
-                    if (-not $root.PSIsContainer) { continue }
-                    $profiles = @($root; Get-ChildItem -LiteralPath $path -Directory -Force -ErrorAction Stop)
-                }
-                catch [System.Management.Automation.ItemNotFoundException] { continue }
-                catch [System.Management.Automation.PipelineStoppedException] { throw }
-                catch { Write-Warning "Falha ao listar perfis de $($browser.Name) em '$path'. $($_.Exception.Message)"; continue }
-
-                foreach ($profile in $profiles) {
-                    $pathToDatabase = Join-Path $profile.FullName $fileName
-                    try { $database = Get-Item -LiteralPath $pathToDatabase -Force -ErrorAction Stop }
-                    catch [System.Management.Automation.ItemNotFoundException] { continue }
-                    catch [System.Management.Automation.PipelineStoppedException] { throw }
-                    catch { Write-Warning "Falha ao localizar '$pathToDatabase'. $($_.Exception.Message)"; continue }
-                    if ($database.PSIsContainer -or -not $seenFiles.Add($database.FullName)) { continue }
-                    [pscustomobject]@{
-                        Browser = $browser.Name; Engine = $browser.Engine; Profile = $profile.Name
-                        UserProfile = $homeFolder.FullName; Database = $database.FullName
-                    }
-                }
-            }
+        catch { Write-Warning "Falha ao localizar '$path'. $($_.Exception.Message)"; continue }
+        if ($null -eq $attributes -or ($attributes -band [IO.FileAttributes]::Directory) -or -not $seen.Add($path)) { continue }
+        [pscustomobject]@{
+            Browser = $profile.Browser; Engine = $profile.Engine; Profile = $profile.Profile
+            UserProfile = $profile.UserProfile; Database = $path
         }
     }
 }
 
-function Read-HistoryDatabase {
-    param([string]$Sqlite, [psobject]$Database, [psobject]$Range, [int]$MaxEvents)
-
-    $schema = $script:HistoryQueries[$Database.Engine]
-    # Bancos guardam microssegundos inteiros, enquanto DateTime usa ticks de 100 ns.
-    $start = [decimal]::Ceiling(([decimal]($Range.Start.ToUniversalTime().Ticks - $schema.Epoch.Ticks)) / 10)
-    $end = [decimal]::Floor(([decimal]($Range.End.ToUniversalTime().Ticks - $schema.Epoch.Ticks)) / 10)
-    $culture = [cultureinfo]::InvariantCulture
-    $query = $schema.Query -f $start.ToString($culture), $end.ToString($culture)
-    if ($MaxEvents -gt 0) { $query += ' LIMIT ' + $MaxEvents.ToString($culture) }
+function Invoke-BrowserSqlite {
+    param([string]$Sqlite, [psobject]$Database, [string]$Query)
     # A URI percent-encoded também funciona com builds do sqlite3 que recebem argv em ANSI.
     if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
         $nullDevice = 'NUL'
@@ -166,8 +130,53 @@ function Read-HistoryDatabase {
     finally { $process.Dispose() }
 
     if ([string]::IsNullOrWhiteSpace($json)) { return }
-    $parsed = ConvertFrom-Json -InputObject $json
-    foreach ($visit in $parsed) {
+    foreach ($row in (ConvertFrom-Json -InputObject $json)) { $row }
+}
+
+function Read-HistoryDatabase {
+    param([string]$Sqlite, [psobject]$Database, [psobject]$Range, [int]$MaxEvents, [switch]$Downloads)
+
+    $schema = $script:HistoryQueries[$Database.Engine]
+    $start = [decimal]::Ceiling(([decimal]($Range.Start.ToUniversalTime().Ticks - $schema.Epoch.Ticks)) / 10)
+    $end = [decimal]::Floor(([decimal]($Range.End.ToUniversalTime().Ticks - $schema.Epoch.Ticks)) / 10)
+    $culture = [cultureinfo]::InvariantCulture
+    $query = $schema.Query -f $start.ToString($culture), $end.ToString($culture)
+    if ($Downloads) {
+        $tables = @(Invoke-BrowserSqlite $Sqlite $Database "SELECT name FROM sqlite_schema WHERE type = 'table'")
+        $names = @(foreach ($table in $tables) { $table.name })
+        if ($Database.Engine -eq 'Chromium') {
+            if ('visits' -notin $names -or 'urls' -notin $names) { throw 'Base History com esquema incompatível.' }
+            if ('downloads' -notin $names) { return }
+            $extra = 'SELECT NULL AS id, NULL AS chain_index, NULL AS url WHERE 0'
+            if ('downloads_url_chains' -in $names) { $extra = 'SELECT id, chain_index, url FROM downloads_url_chains' }
+        }
+        else {
+            $extra = 'SELECT NULL AS id, NULL AS place_id, NULL AS name, NULL AS changed, NULL AS content WHERE 0'
+            if ('moz_annos' -in $names -and 'moz_anno_attributes' -in $names) {
+                $extra = 'SELECT a.id, a.place_id, n.name, max(coalesce(a.lastModified, 0), coalesce(a.dateAdded, 0)) AS changed, a.content FROM moz_annos a JOIN moz_anno_attributes n ON n.id = a.anno_attribute_id'
+            }
+        }
+        $query = $script:DownloadQueries[$Database.Engine] -f $start.ToString($culture), $end.ToString($culture), $extra
+    }
+    if ($MaxEvents -gt 0) { $query += ' LIMIT ' + $MaxEvents.ToString($culture) }
+
+    foreach ($visit in (Invoke-BrowserSqlite $Sqlite $Database $query)) {
+        if ($Downloads) {
+            $url = if ($null -ne $visit.url) { $visit.url.Substring(1) }
+            $finalUrl = if ($null -ne $visit.final_url) { $visit.final_url.Substring(1) }
+            $target = if ($null -ne $visit.target) { $visit.target.Substring(1) }
+            $endTime = if ($visit.end_time -gt 0 -and $visit.end_time -ge $visit.start_time) {
+                $schema.Epoch.AddTicks([long]$visit.end_time * 10L).ToString('o', $culture)
+            }
+            [pscustomobject][ordered]@{
+                TimeCreatedUtc = $schema.Epoch.AddTicks([long]$visit.start_time * 10L).ToString('o', $culture)
+                EndTimeUtc = $endTime; Browser = $Database.Browser; Engine = $Database.Engine
+                UserProfile = $Database.UserProfile; Profile = $Database.Profile; Database = $Database.Database
+                DownloadId = [long]$visit.id; Url = $url; FinalUrl = $finalUrl; Target = $target
+                State = $visit.state; ReceivedBytes = $visit.received_bytes; TotalBytes = $visit.total_bytes
+            }
+            continue
+        }
         $time = $schema.Epoch.AddTicks([long]$visit.visit_time * 10L)
         # O prefixo da consulta mantém o texto literal em versões que convertem datas no JSON.
         $url = if ($null -ne $visit.url) { $visit.url.Substring(1) }
@@ -185,6 +194,109 @@ function Read-HistoryDatabase {
     }
 }
 
+function Read-ChromiumBookmark {
+    param($Node, [datetime]$Epoch, [psobject]$Range, [string]$SourcePath)
+
+    if ($null -eq $Node) { return }
+    if ($Node.PSObject.Properties['children']) {
+        foreach ($child in $Node.children) { Read-ChromiumBookmark $child $Epoch $Range $SourcePath }
+        return
+    }
+    if (-not ($Node.PSObject.Properties['url'] -and $Node.PSObject.Properties['date_added'])) { return }
+    $microseconds = 0L
+    if (-not [long]::TryParse([string]$Node.date_added, [ref]$microseconds) -or $microseconds -le 0) { return }
+    $utc = $Epoch.AddTicks($microseconds * 10L)
+    if ($utc -ge $Range.Start.ToUniversalTime() -and $utc -le $Range.End.ToUniversalTime()) {
+        $title = if ($Node.PSObject.Properties['name']) { $Node.name }
+        [pscustomobject]@{ Kind = 'Bookmark'; TimeUtc = $utc.ToString('o'); Basis = 'DateAdded'; Value = $Node.url; Label = $title; SourcePath = $SourcePath }
+    }
+}
+
+function Read-BrowserContext {
+    param([string]$Sqlite, [psobject]$Database, [psobject]$Range, [int]$MaxEvents)
+
+    $directory = Split-Path -Parent $Database.Database
+    $epoch = $script:HistoryQueries[$Database.Engine].Epoch
+    $start = [decimal]::Ceiling(([decimal]($Range.Start.ToUniversalTime().Ticks - $epoch.Ticks)) / 10)
+    $end = [decimal]::Floor(([decimal]($Range.End.ToUniversalTime().Ticks - $epoch.Ticks)) / 10)
+    $culture = [cultureinfo]::InvariantCulture
+    $table = if ($Database.Engine -eq 'Chromium') { 'keyword_search_terms' } else { 'moz_bookmarks' }
+    $exists = Invoke-BrowserSqlite $Sqlite $Database "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = '$table'"
+    $dated = @()
+    if ($exists) {
+        if ($Database.Engine -eq 'Chromium') {
+            $template = "SELECT max(v.visit_time) AS time, '~' || k.term AS value, '~' || u.url AS label FROM keyword_search_terms k JOIN visits v ON v.url = k.url_id JOIN urls u ON u.id = k.url_id WHERE v.visit_time BETWEEN {0} AND {1} GROUP BY k.term,u.url ORDER BY time DESC,value,label"
+            $kind = 'SearchTerm'
+            $basis = 'AssociatedVisit'
+        }
+        else {
+            $template = "SELECT b.dateAdded AS time, '~' || p.url AS value, '~' || b.title AS label FROM moz_bookmarks b JOIN moz_places p ON p.id = b.fk WHERE b.type = 1 AND b.dateAdded BETWEEN {0} AND {1} ORDER BY time DESC,b.id DESC"
+            $kind = 'Bookmark'
+            $basis = 'DateAdded'
+        }
+        $query = $template -f $start.ToString($culture), $end.ToString($culture)
+        if ($MaxEvents -gt 0) { $query += ' LIMIT ' + $MaxEvents.ToString($culture) }
+        $dated = @(foreach ($row in (Invoke-BrowserSqlite $Sqlite $Database $query)) {
+            $value = if ($null -ne $row.value) { $row.value.Substring(1) }
+            $label = if ($null -ne $row.label) { $row.label.Substring(1) }
+            [pscustomobject]@{ Kind = $kind; TimeUtc = $epoch.AddTicks([long]$row.time * 10L).ToString('o')
+                Basis = $basis; Value = $value; Label = $label; SourcePath = $Database.Database }
+        })
+    }
+    if ($Database.Engine -eq 'Chromium') {
+        $bookmarksPath = Join-Path $directory 'Bookmarks'
+        if (Test-Path -LiteralPath $bookmarksPath -PathType Leaf) {
+            $bookmarks = Get-Content -LiteralPath $bookmarksPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $items = @(foreach ($root in $bookmarks.roots.PSObject.Properties) { Read-ChromiumBookmark $root.Value $epoch $Range $bookmarksPath })
+            if ($MaxEvents -gt 0) { $items = @($items | Sort-Object TimeUtc -Descending | Select-Object -First $MaxEvents) }
+            $dated += $items
+        }
+        $extensionsPath = Join-Path $directory 'Extensions'
+        if (Test-Path -LiteralPath $extensionsPath -PathType Container) {
+            foreach ($extension in Get-ChildItem -LiteralPath $extensionsPath -Directory) {
+                foreach ($version in Get-ChildItem -LiteralPath $extension.FullName -Directory) {
+                    $manifest = Join-Path $version.FullName 'manifest.json'
+                    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+                        $definition = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+                        $name = if ($definition.PSObject.Properties['name']) { $definition.name }
+                        [pscustomobject]@{ Kind = 'Extension'; TimeUtc = $null; Basis = 'Snapshot'
+                            Value = $extension.Name; Label = $name; Version = $version.Name; Active = $null; SourcePath = $manifest }
+                    }
+                }
+            }
+        }
+    }
+    else {
+        $extensionsPath = Join-Path $directory 'extensions.json'
+        if (Test-Path -LiteralPath $extensionsPath -PathType Leaf) {
+            $extensions = Get-Content -LiteralPath $extensionsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($extension in $extensions.addons) {
+                $name = if ($extension.PSObject.Properties['defaultLocale'] -and $extension.defaultLocale) { $extension.defaultLocale.name }
+                [pscustomobject]@{ Kind = 'Extension'; TimeUtc = $null; Basis = 'Snapshot'
+                    Value = $extension.id; Label = $name; Version = $extension.version; Active = $extension.active; SourcePath = $extensionsPath }
+            }
+        }
+    }
+    $sessionFiles = @(if ($Database.Engine -eq 'Chromium') {
+        $path = Join-Path $directory 'Sessions'
+        if (Test-Path -LiteralPath $path -PathType Container) {
+            Get-ChildItem -LiteralPath $path -File | Where-Object Name -match '^(Session|Tabs)_\d+$'
+        }
+    }
+    else {
+        $path = Join-Path $directory 'sessionstore.jsonlz4'
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Get-Item -LiteralPath $path }
+        $path = Join-Path $directory 'sessionstore-backups'
+        if (Test-Path -LiteralPath $path -PathType Container) { Get-ChildItem -LiteralPath $path -File -Filter '*.jsonlz4' }
+    })
+    foreach ($file in $sessionFiles) {
+        if ($file.LastWriteTimeUtc -lt $Range.Start.ToUniversalTime() -or $file.LastWriteTimeUtc -gt $Range.End.ToUniversalTime()) { continue }
+        [pscustomobject]@{ Kind = 'SessionFile'; TimeUtc = $file.LastWriteTimeUtc.ToString('o'); Basis = 'LastWriteUtc'
+            Value = $file.Name; SourcePath = $file.FullName; Length = $file.Length }
+    }
+    $dated
+}
+
 function Get-ForensicBrowserHistory {
     [CmdletBinding()]
     param(
@@ -197,6 +309,8 @@ function Get-ForensicBrowserHistory {
     $warnings = @()
     $databases = @(Get-HistoryDatabase -Platform $Platform -Browsers $catalog[$Platform] -WarningVariable warnings -WarningAction SilentlyContinue)
     $visits = [Collections.Generic.List[object]]::new()
+    $downloadsFound = [Collections.Generic.List[object]]::new()
+    $context = [Collections.Generic.List[object]]::new()
     $steps = [Collections.Generic.List[object]]::new()
     foreach ($warning in $warnings) {
         $steps.Add(@{ Source = 'Descoberta'; Status = 'Atenção'; Detail = [string]$warning })
@@ -222,9 +336,41 @@ function Get-ForensicBrowserHistory {
         catch [System.Management.Automation.PipelineStoppedException] { throw }
         catch { $detail = $_.Exception.Message }
         $steps.Add(@{ Source = $source; Status = $status; Detail = "$($database.Database). $detail" })
+        $status = 'Falhou'
+        try {
+            if (-not $sqlite) { throw 'sqlite3 não foi encontrado no PATH.' }
+            $entries = @(Read-HistoryDatabase -Sqlite $sqlite.Source -Database $database -Range $Range -MaxEvents $MaxEvents -Downloads)
+            $downloadsFound.AddRange($entries)
+            $status = if ($entries.Count) { 'Concluído' } else { 'Vazio' }
+            $detail = "$($entries.Count) download(s)."
+        }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { $detail = $_.Exception.Message }
+        $steps.Add(@{ Source = "$source / Downloads"; Status = $status; Detail = "$($database.Database). $detail" })
+        $status = 'Falhou'
+        try {
+            if (-not $sqlite) { throw 'sqlite3 não foi encontrado no PATH.' }
+            $extra = @(Read-BrowserContext -Sqlite $sqlite.Source -Database $database -Range $Range -MaxEvents $MaxEvents)
+            foreach ($item in $extra) {
+                $context.Add([pscustomobject]@{
+                    Browser = $database.Browser; UserProfile = $database.UserProfile; Profile = $database.Profile
+                    Database = $database.Database; Artifact = $item
+                })
+            }
+            $status = if ($extra.Count) { 'Concluído' } else { 'Vazio' }
+            $detail = "$($extra.Count) item(ns) de contexto."
+        }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { $detail = $_.Exception.Message }
+        $steps.Add(@{ Source = "$source / Contexto"; Status = $status; Detail = "$($database.Database). $detail" })
     }
 
-    [pscustomobject]@{ Visits = @($visits | Sort-Object TimeCreatedUtc, Browser, Database, VisitId); Steps = $steps.ToArray() }
+    [pscustomobject]@{
+        Visits = @($visits | Sort-Object TimeCreatedUtc, Browser, Database, VisitId)
+        Downloads = @($downloadsFound | Sort-Object TimeCreatedUtc, Browser, Database, DownloadId)
+        Context = $context.ToArray()
+        Steps = $steps.ToArray()
+    }
 }
 
 Export-ModuleMember -Function Get-ForensicBrowserHistory

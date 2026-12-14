@@ -90,18 +90,33 @@ function Invoke-ForensicCollection {
         MaxEventsPerSource = $MaxEvents; EventCount = 0; Status = 'Em andamento'
         Steps = [Collections.Generic.List[object]]::new()
     }
-    if ($includeBrowsers) { $metadata.BrowserVisitCount = 0 }
+    $acquisitionUser = [Environment]::UserName
+    if ($isWindowsHost) {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $acquisitionUser = $identity.Name }
+        finally { $identity.Dispose() }
+    }
+    $metadata.AcquisitionUser = $acquisitionUser
+    $metadata.FileArtifactCount = 0
+    if ($includeBrowsers) { $metadata.BrowserVisitCount = 0; $metadata.BrowserDownloadCount = 0 }
     Write-CaseJson -Path $casePath -Value $metadata
+    $toolRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).ProviderPath
+    $toolFiles = @(Get-Item -LiteralPath (Join-Path $toolRoot 'LogHarvest.ps1'), (Join-Path $toolRoot 'WinLogExtractor.ps1')
+        Get-ChildItem -LiteralPath (Join-Path $toolRoot 'src'), (Join-Path $toolRoot 'config') -Recurse -File)
+    $toolHashes = @(foreach ($file in ($toolFiles | Sort-Object FullName)) {
+        [ordered]@{ File = $file.FullName.Substring($toolRoot.Length + 1).Replace('\','/')
+            SHA256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+    })
     Write-CaseJson -Path (Join-Path $manifest 'tool-info.json') -Value @{
-        Tool = 'LogHarvest'; ForensicSchema = 1; PowerShell = $PSVersionTable.PSVersion.ToString()
+        Tool = 'LogHarvest'; ForensicSchema = 1; PowerShell = $PSVersionTable.PSVersion.ToString(); SourceHashes = $toolHashes
     }
 
     $rows = [Collections.Generic.List[object]]::new()
     $selectedBySource = @{}
     $skippedSources = @{}
     $channelStatus = @{}
-    $total = $collectors.Count + $sources.Count * 2
-    if ($includeBrowsers) { $total++ }
+    $total = $collectors.Count + $sources.Count * 2 + 1
+    if ($includeBrowsers) { $total += 2 }
     $completed = 0
     $progressArgs = @{ Activity = 'Análise Forense' }
     $terminal = $null
@@ -110,7 +125,11 @@ function Invoke-ForensicCollection {
             foreach ($collector in $collectors) { 'Voláteis / ' + $collector.Key }
             foreach ($source in $sources) { 'Eventos / ' + $source.Key }
             foreach ($source in $sources) { 'Brutos / ' + $source.Key }
-            if ($includeBrowsers) { 'Histórico de navegação' }
+            'Arquivos forenses'
+            if ($includeBrowsers) {
+                'Visitas e downloads dos navegadores'
+                'Armazenamento de credenciais'
+            }
         )
         $terminal = New-LogHarvestProgress -Names $phaseNames -Ascii:$Ascii -Unit etapas
     }
@@ -133,7 +152,11 @@ function Invoke-ForensicCollection {
                 }
                 else {
                     $read = $collector.Read
-                    $snapshot = @{ Data = @(& $read) }
+                    $snapshot = @{ Data = @(& {
+                        [CmdletBinding()]
+                        param($ReadCollector, $CollectorRange, $CollectorLimit)
+                        & $ReadCollector $CollectorRange $CollectorLimit
+                    } $read $Range $MaxEvents -WarningAction SilentlyContinue -WarningVariable warnings) }
                 }
                 $snapshot.CapturedUtc = [datetime]::UtcNow.ToString('o')
                 $stageCount = $snapshot.Data.Count
@@ -259,36 +282,121 @@ function Invoke-ForensicCollection {
             foreach ($warning in $warnings) { Add-CaseStep $metadata $log 'Brutos' $source.Key 'Atenção' ([string]$warning) }
         }
 
+        if ($TerminalProgress) { Assert-LogHarvestContinue }
+        if ($terminal) { Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting }
+        elseif (-not $Silent) { Write-Progress @progressArgs -Status 'Arquivos forenses' -PercentComplete ([int](100 * $completed / $total)) }
+        $artifactCount = 0
+        $artifactState = 'Done'
+        try {
+            Import-Module (Join-Path $PSScriptRoot 'FileArtifacts.psm1')
+            $artifactPath = Join-Path $raw 'artifacts'
+            [void][IO.Directory]::CreateDirectory($artifactPath)
+            $fileArtifacts = Export-ForensicFileArtifacts -Platform $Platform -Profile $Profile -Range $Range -Directory $artifactPath
+            Write-CaseJson -Path (Join-Path $artifactPath 'index.json') -Value $fileArtifacts.Files
+            $artifactCount = $fileArtifacts.Files.Count
+            $metadata.FileArtifactCount = $artifactCount
+            if (-not $artifactCount) { $artifactState = 'Empty' }
+            foreach ($step in $fileArtifacts.Steps) {
+                Add-CaseStep $metadata $log 'Artefatos' $step.Source $step.Status $step.Detail
+                if ($step.Status -eq 'Atenção') { $artifactState = 'Partial' }
+            }
+        }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch {
+            $artifactState = 'Failed'
+            Add-CaseStep $metadata $log 'Artefatos' 'Arquivos' 'Falhou' "$($_.Exception.Message) [$($_.FullyQualifiedErrorId)]"
+        }
+        if ($terminal) { Update-LogHarvestProgress -Session $terminal -Index $completed -Phase $artifactState -Count $artifactCount }
+        $completed++
+
         if ($includeBrowsers) {
             if ($TerminalProgress) { Assert-LogHarvestContinue }
             if ($terminal) { Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting }
-            elseif (-not $Silent) { Write-Progress @progressArgs -Status 'Histórico de navegação' -PercentComplete ([int](100 * $completed / $total)) }
+            elseif (-not $Silent) { Write-Progress @progressArgs -Status 'Visitas e downloads dos navegadores' -PercentComplete ([int](100 * $completed / $total)) }
             $visits = @()
+            $downloads = @()
+            $browserContext = @()
             $stageState = 'Done'
             try {
                 Import-Module (Join-Path $PSScriptRoot 'BrowserHistory.psm1')
                 $browserResult = Get-ForensicBrowserHistory -Platform $Platform -Range $Range -MaxEvents $MaxEvents
                 $visits = $browserResult.Visits
+                $downloads = $browserResult.Downloads
+                $browserContext = $browserResult.Context
                 foreach ($step in $browserResult.Steps) {
                     Add-CaseStep $metadata $log 'Navegação' $step.Source $step.Status $step.Detail
-                    if ($step.Status -in 'Atenção','Falhou') { $stageState = 'Failed' }
                 }
+                $statuses = @($browserResult.Steps | ForEach-Object { $_.Status })
+                if ('Falhou' -in $statuses -and 'Concluído' -notin $statuses -and 'Vazio' -notin $statuses) { $stageState = 'Failed' }
+                elseif ('Atenção' -in $statuses -or 'Falhou' -in $statuses) { $stageState = 'Partial' }
+                elseif ('Concluído' -notin $statuses) { $stageState = 'Empty' }
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch {
                 $stageState = 'Failed'
-                Add-CaseStep $metadata $log 'Navegação' 'Histórico de navegação' 'Falhou' $_.Exception.Message
+                Add-CaseStep $metadata $log 'Navegação' 'Histórico de navegação' 'Falhou' "$($_.Exception.Message) [$($_.FullyQualifiedErrorId)]"
             }
             $metadata.BrowserVisitCount = $visits.Count
+            $metadata.BrowserDownloadCount = $downloads.Count
             Write-CaseJson -Path (Join-Path $eventsDir 'browser-history.json') -Value $visits
             Write-CaseCsv -Path (Join-Path $eventsDir 'browser-history.csv') -Rows $visits `
                 -Columns TimeCreatedUtc,Browser,UserProfile,Profile,Database,VisitId,Url,Title
+            Write-CaseJson -Path (Join-Path $eventsDir 'browser-downloads.json') -Value $downloads
+            Write-CaseJson -Path (Join-Path $eventsDir 'browser-context.json') -Value $browserContext
+            Write-CaseCsv -Path (Join-Path $eventsDir 'browser-downloads.csv') -Rows $downloads `
+                -Columns TimeCreatedUtc,EndTimeUtc,Browser,Engine,UserProfile,Profile,Database,DownloadId,Url,FinalUrl,Target,State,ReceivedBytes,TotalBytes
             if ($terminal) {
-                Update-LogHarvestProgress -Session $terminal -Index $completed -Phase $stageState -Count $visits.Count
+                Update-LogHarvestProgress -Session $terminal -Index $completed -Phase $stageState -Count ($visits.Count + $downloads.Count + $browserContext.Count)
+            }
+            $completed++
+
+            if ($TerminalProgress) { Assert-LogHarvestContinue }
+            if ($terminal) { Update-LogHarvestProgress -Session $terminal -Index $completed -Phase Starting }
+            elseif (-not $Silent) { Write-Progress @progressArgs -Status 'Armazenamento de credenciais' -PercentComplete ([int](100 * $completed / $total)) }
+            $stageState = 'Done'
+            $present = 0
+            try {
+                Import-Module (Join-Path $PSScriptRoot 'CredentialStorage.psm1')
+                $warnings = @()
+                $storage = Get-ForensicCredentialStorage -Platform $Platform -WarningAction SilentlyContinue -WarningVariable warnings
+                Write-CaseJson -Path (Join-Path $volatile 'credential-storage.json') -Value $storage
+                $present = $storage.PresentIndicators
+                $metadata.CredentialStorageIndicators = $present
+                $issues = @($storage.Stores | Where-Object { $_.Status -in 'Unavailable','SkippedLink','UnexpectedType' }).Count
+                $issues += @($storage.WindowsPolicies | Where-Object { $_.Status -in 'Unavailable','UnexpectedValue' }).Count
+                foreach ($warning in $warnings) {
+                    Add-CaseStep $metadata $log 'Credenciais' 'Descoberta' 'Atenção' ([string]$warning)
+                }
+                $status = if ($issues -or $warnings.Count) { 'Atenção' } elseif ($present) { 'Concluído' } else { 'Vazio' }
+                if ($status -eq 'Atenção') { $stageState = 'Partial' }
+                elseif ($status -eq 'Vazio') { $stageState = 'Empty' }
+                Add-CaseStep $metadata $log 'Credenciais' 'Armazenamento' $status "$present indicador(es) presente(s), $issues verificação(ões) inconclusiva(s)."
+            }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch {
+                $stageState = 'Failed'
+                Add-CaseStep $metadata $log 'Credenciais' 'Armazenamento' 'Falhou' "$($_.Exception.Message) [$($_.FullyQualifiedErrorId)]"
+            }
+            if ($terminal) {
+                Update-LogHarvestProgress -Session $terminal -Index $completed -Phase $stageState -Count $present
             }
         }
 
         if ($TerminalProgress) { Assert-LogHarvestContinue }
+        if ($isWindowsHost) {
+            $retention = @(Get-WindowsLogCoverage -Channels @($sources.Channel) -RequestedStart $Range.Start)
+            Write-CaseJson -Path (Join-Path $manifest 'log-coverage.json') -Value $retention
+            if ($selectedBySource.ContainsKey('SecurityAccess')) {
+                Import-Module (Join-Path $PSScriptRoot 'PasswordChangeAudit.psm1')
+                $audit = Get-PasswordChangeAudit -Events $selectedBySource['SecurityAccess']
+                Write-CaseJson -Path (Join-Path $eventsDir 'password-change-auth-failures.json') -Value $audit
+                $metadata.PasswordChangeAudit = [ordered]@{
+                    SuccessfulChanges = $audit.SuccessfulChanges
+                    RelevantFailures = $audit.RelevantFailures
+                    FailuresAfterObservedChange = $audit.FailuresAfterObservedChange
+                }
+            }
+        }
         $ordered = @($rows | Sort-Object TimeCreatedUtc,LogName,EventId)
         $metadata.EventCount = $ordered.Count
         Write-CaseJson -Path (Join-Path $eventsDir 'events.json') -Value $ordered
@@ -367,6 +475,7 @@ function Invoke-ForensicCollection {
 
     [pscustomobject]@{
         Path = $root; EventCount = $metadata.EventCount; BrowserVisitCount = $metadata['BrowserVisitCount']
+        BrowserDownloadCount = $metadata['BrowserDownloadCount']
         Status = $metadata.Status; HashFile = $hashPath
     }
 }

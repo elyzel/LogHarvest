@@ -27,3 +27,7 @@ Execute um perfil com `-MaxEvents 3`, confira os cinco diretórios do pacote e v
 ### Histórico de navegação
 
 Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt` e o link no relatório HTML. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)
+
+### Downloads e arquivos forenses
+
+Use downloads conhecidos dentro e fora do intervalo e compare `browser-downloads.csv`, `browser-downloads.json` e `BrowserDownloadCount`. Com `-MaxEvents 1`, cada perfil deve contribuir com até um download e uma visita. Se houver downloads da mesma URL no Firefox, confira que o destino do registro mais recente só aparece quando há anotação compatível. Abra `03_raw/artifacts/index.json` e confira o caminho de origem, o arquivo publicado e o critério temporal. Valide os hashes do pacote e os hashes de origem em `00_manifest/tool-info.json`.

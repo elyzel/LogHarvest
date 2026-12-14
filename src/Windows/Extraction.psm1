@@ -55,6 +55,7 @@ function Invoke-WindowsLogExport {
     $files = [Collections.Generic.List[string]]::new()
     $errorsFound = [Collections.Generic.List[string]]::new()
     $allWarnings = [Collections.Generic.List[string]]::new()
+    $history = [Collections.Generic.List[object]]::new()
     $eventCount = 0L
     $cancelled = $false
     $progress = $null
@@ -73,6 +74,10 @@ function Invoke-WindowsLogExport {
             if ($levels.Count -gt 0) { $filters.Level = $levels }
             $query = @{ LogName = $source.LogName; Start = $Range.Start; End = $Range.End }
             $warnings = @()
+            $file = $null
+            $details = [Collections.Generic.List[string]]::new()
+            $state = 'Sem resultados'
+            $progressState = 'Empty'
             $onProgressArgs = @{}
             $channelArgs = @{}
             if ($Availability.ContainsKey($source.LogName)) {
@@ -102,28 +107,59 @@ function Invoke-WindowsLogExport {
                     $file = Export-LogEvent @query @filters -Events $events -LogType $source.Key -Format $Format -Directory $Directory -Quick:$Quick
                     $files.Add($file)
                     $eventCount += $events.Count
+                    $details.Add("$($events.Count) evento(s) exportado(s)")
+                    $state = 'Completa'
+                    $progressState = 'Done'
                     Write-ToolLog -Path $LogPath -Level INFO -Message "$($events.Count) evento(s). Arquivo: $file"
                 }
-                else { Write-ToolLog -Path $LogPath -Level INFO -Message "Nenhum evento em '$($source.Key)'." }
+                else {
+                    $details.Add('Nenhum evento encontrado para os filtros informados.')
+                    Write-ToolLog -Path $LogPath -Level INFO -Message "Nenhum evento em '$($source.Key)'."
+                }
                 if ($TerminalProgress) { Assert-LogHarvestContinue }
-                if ($progress) { Update-LogHarvestProgress -Session $progress -Index $index -Phase Done -Count $events.Count }
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
-            catch [OperationCanceledException] { throw }
+            catch [OperationCanceledException] {
+                if (-not $file) { $state = 'Cancelada'; $progressState = $null; $details.Add('Exportação interrompida.') }
+                throw
+            }
             catch {
+                $state = if ($file) { 'Parcial' } else { 'Falhou' }
+                $progressState = if ($file) { 'Partial' } else { 'Failed' }
+                $details.Add($_.Exception.Message)
                 $errorsFound.Add("$($source.Nome): $($_.Exception.Message)")
                 Write-ToolLog -Path $LogPath -Level ERROR -Message "$($_.Exception) | $($_.ScriptStackTrace)"
-                if ($progress) { Update-LogHarvestProgress -Session $progress -Index $index -Phase Failed }
             }
             finally {
+                if ($warnings.Count -and $state -in 'Completa','Sem resultados') {
+                    $state = if ($file) { 'Parcial' } else { 'Falhou' }
+                    $progressState = if ($file) { 'Partial' } else { 'Failed' }
+                }
                 foreach ($warning in $warnings) {
                     $allWarnings.Add([string]$warning)
+                    $details.Add([string]$warning)
                     Write-ToolLog -Path $LogPath -Level WARN -Message ([string]$warning)
+                }
+                $history.Add([pscustomobject]@{
+                    Source = "$($source.Nome) / $($Format.ToUpperInvariant())"
+                    Status = $state; Details = $details.ToArray(); Files = @($file | Where-Object { $_ })
+                })
+                if ($progress -and $progressState) {
+                    $count = if ($file) { $events.Count } else { 0 }
+                    Update-LogHarvestProgress -Session $progress -Index $index -Phase $progressState -Count $count
                 }
             }
         }
     }
-    catch [OperationCanceledException] { $cancelled = $true }
+    catch [OperationCanceledException] {
+        $cancelled = $true
+        for ($remaining = $history.Count; $remaining -lt $Sources.Count; $remaining++) {
+            $history.Add([pscustomobject]@{
+                Source = "$($Sources[$remaining].Nome) / $($Format.ToUpperInvariant())"
+                Status = 'Não executada'; Details = @(); Files = @()
+            })
+        }
+    }
     finally { if ($progress) { Close-LogHarvestProgress -Session $progress } }
 
     [pscustomobject]@{
@@ -132,6 +168,7 @@ function Invoke-WindowsLogExport {
         Errors = $errorsFound.ToArray()
         Warnings = $allWarnings.ToArray()
         Cancelled = $cancelled
+        ExportHistory = $history.ToArray()
     }
 }
 

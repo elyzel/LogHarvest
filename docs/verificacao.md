@@ -24,6 +24,10 @@ Confira se a primeira extração gera um CSV por canal com eventos e se a segund
 
 Execute um perfil com `-MaxEvents 3`, confira os cinco diretórios do pacote e valide os hashes. Em um host sem acesso a todas as fontes, confira os detalhes das etapas parciais no manifesto. [Comandos e validação SHA-256](coleta-forense.md#conferir-os-hashes)
 
+### Histórico final no terminal
+
+Na coleta forense e na extração de eventos do Windows, confira a lista agrupada exibida ao final. **Completa** indica que a etapa terminou com sucesso. **Parcial** indica que a etapa preservou resultados e encontrou limitações. **Falhou** indica uma etapa que não pôde ser concluída. **Sem resultados** indica uma consulta que terminou sem itens no período. Compare os caminhos listados com os arquivos gravados e confira os motivos das falhas e dos resultados parciais. Na coleta forense, os caminhos são relativos à pasta do caso. A opção `-Silent` oculta a lista.
+
 ### Histórico de navegação
 
 Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt` e o link no relatório HTML. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)

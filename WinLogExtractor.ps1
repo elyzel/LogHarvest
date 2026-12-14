@@ -297,8 +297,6 @@ try {
                         if (-not $availability.ContainsKey($selectedLog.LogName)) {
                             $availability[$selectedLog.LogName] = Get-LogAvailability -LogName $selectedLog.LogName
                         }
-                        $status = $availability[$selectedLog.LogName]
-                        if (-not $status.Available) { throw "Canal '$($selectedLog.LogName)' indisponível ($($status.Detail))." }
                     }
                     $timer.Restart()
                     $result = Invoke-WindowsLogExport -Sources $selectedLogs -Range $range -Directory $destination `
@@ -308,27 +306,34 @@ try {
 
                     if ($result.Errors.Count -gt 0) {
                         $exitCode = 1
-                        foreach ($failure in $result.Errors) { Write-Host "Falha na extração. $failure" -ForegroundColor Red }
+                        if ($Silent) { foreach ($failure in $result.Errors) { Write-Host "Falha na extração. $failure" -ForegroundColor Red } }
                     }
+                    $states = @($result.ExportHistory | ForEach-Object Status)
+                    $exportStatus = if ($result.Cancelled) { 'Cancelada' }
+                    elseif ('Falhou' -in $states -and 'Completa' -notin $states -and 'Parcial' -notin $states -and 'Sem resultados' -notin $states) { 'Falhou' }
+                    elseif ('Falhou' -in $states -or 'Parcial' -in $states) { 'Parcial' }
+                    else { 'Completa' }
+                    if ($exportStatus -eq 'Falhou') { $exitCode = 1 }
                     $summary = @(
                         if ($result.Cancelled) { 'Extração interrompida. Os arquivos já concluídos foram preservados.' }
                         elseif ($result.Files.Count -eq 0 -and $result.Errors.Count -eq 0) { 'Nenhum evento encontrado para os filtros informados.' }
                         if ($result.Files.Count -gt 0) {
                             $elapsed = $timer.Elapsed.TotalSeconds.ToString('N2', $culture)
                             "$($result.Events) evento(s) exportado(s) em $elapsed s."
-                            foreach ($file in $result.Files) { "Arquivo   $file" }
                         }
+                        if (-not $Silent) { Format-LogHarvestExportHistory -Status $exportStatus -History $result.ExportHistory }
                     )
-                    if (-not $Silent -and -not $NoMenu) { foreach ($notice in $result.Warnings) { Write-Warning $notice } }
                     if ($result.Files.Count -gt 0 -and -not $Silent) { $folderToOpen = $destination }
                     if ($result.Cancelled) {
                         foreach ($line in $summary) { Write-Host $line }
+                        if ($ElevatedRun -and -not $Silent) { $null = Read-Host 'Pressione Enter para voltar à janela anterior' }
                         if ($NoMenu) { $exitCode = 130; break menu }
                         $index = $steps.Count - 1
                         continue operation
                     }
                 }
                 if (-not $Silent) { foreach ($line in $summary) { Write-Host $line } }
+                if ($ElevatedRun -and -not $Silent) { $null = Read-Host 'Pressione Enter para voltar à janela anterior' }
                 if (-not $NoMenu -and (Read-LogHarvestCompletion -Summary $summary -Directory $folderToOpen)) { continue menu }
                 break menu
             }

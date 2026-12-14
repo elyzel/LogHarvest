@@ -182,6 +182,8 @@ function Add-CaseStep {
     Estado da operação.
     .PARAMETER Detail
     Diagnóstico ou resultado.
+    .PARAMETER Files
+    Caminhos dos arquivos gravados, relativos à pasta do caso.
     .EXAMPLE
     Add-CaseStep $case $log 'Eventos' 'System' 'Concluído' '3 eventos'
     #>
@@ -191,15 +193,40 @@ function Add-CaseStep {
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Log,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Phase,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Source,
-        [Parameter(Mandatory)][ValidateSet('Concluído','Vazio','Ignorado','Atenção','Falhou')][string]$Status,
-        [string]$Detail
+        [Parameter(Mandatory)][ValidateSet('Concluído','Vazio','Ignorado','Atenção','Falhou','Cancelado')][string]$Status,
+        [string]$Detail,
+        [string[]]$Files = @()
     )
 
     $utc = [datetime]::UtcNow.ToString('o')
-    $entry = [pscustomobject]@{ Utc = $utc; Phase = $Phase; Source = $Source; Status = $Status; Detail = $Detail }
+    $entry = [pscustomobject]@{ Utc = $utc; Phase = $Phase; Source = $Source; Status = $Status; Detail = $Detail; Files = $Files }
     $Metadata.Steps.Add($entry)
     $line = ('{0} [{1}] {2}/{3} {4}' -f $utc,$Status,$Phase,$Source,($Detail -replace '[\r\n]+',' '))
     [IO.File]::AppendAllText($Log,$line + [Environment]::NewLine,$script:Utf8Bom)
 }
 
-Export-ModuleMember -Function Write-CaseJson, Write-CaseCsv, Get-CaseIndicator, Write-CaseReport, Add-CaseStep
+function Get-CaseExportHistory {
+    param([object[]]$Steps)
+
+    $exportSteps = $Steps | Where-Object { $_.Phase -ne 'Pacote' -or $_.Source -ne 'Resultado' }
+    foreach ($group in ($exportSteps | Group-Object -Property Phase,Source)) {
+        $entries = $group.Group
+        $states = $entries.Status
+        $files = @($entries | ForEach-Object { $_.Files } | Select-Object -Unique)
+        $status = if ('Cancelado' -in $states) { 'Cancelada' }
+        elseif ('Falhou' -in $states -or 'Atenção' -in $states) {
+            if ($files.Count -or 'Concluído' -in $states) { 'Parcial' } else { 'Falhou' }
+        }
+        elseif ('Concluído' -in $states) { 'Completa' }
+        elseif ('Vazio' -in $states) { 'Sem resultados' }
+        else { 'Ignorada' }
+        [pscustomobject]@{
+            Source = "$($entries[0].Phase) / $($entries[0].Source)"
+            Status = $status
+            Details = @($entries.Detail | Where-Object { $_ } | Select-Object -Unique)
+            Files = $files
+        }
+    }
+}
+
+Export-ModuleMember -Function Write-CaseJson, Write-CaseCsv, Get-CaseIndicator, Write-CaseReport, Add-CaseStep, Get-CaseExportHistory

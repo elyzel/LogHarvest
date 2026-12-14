@@ -299,22 +299,39 @@ try {
                         Examiner = $selectedExaminer; Notes = $selectedNotes; Range = $range; Directory = $destination; MaxEvents = $MaxEvents
                         Privilege = $privilege; Silent = $Silent; TerminalProgress = (-not $NoMenu -or $ElevatedRun); Ascii = $Ascii
                     }
-                    $result = Invoke-ForensicCollection @settings
+                    $result = Invoke-ForensicCollection @settings -ReturnFailedResult
                     $visitCount = ''
                     if ($null -ne $result.BrowserVisitCount) {
                         $visitCount = " $($result.BrowserVisitCount) visita(s) e $($result.BrowserDownloadCount) download(s) de navegador."
                     }
                     Write-ToolLog -Path $diag -Level INFO -Message "Caso $caseIdentifier. Estado $($result.Status). Pacote $($result.Path).$visitCount"
                     $summary = @("Coleta $($result.Status.ToLowerInvariant()). $($result.EventCount) evento(s).$visitCount", $result.Path)
+                    $exportStatus = switch ($result.Status) {
+                        'Concluído' { 'Completa' }
+                        'Cancelado' { 'Cancelada' }
+                        default { $result.Status }
+                    }
+                    if (-not $Silent) { $summary += @(Format-LogHarvestExportHistory -Status $exportStatus -History $result.ExportHistory) }
                     $folderToOpen = $result.Path
+                    if ($result.Status -eq 'Falhou') {
+                        $exitCode = 1
+                        if ($Silent) {
+                            $failures = $result.ExportHistory | Where-Object { $_.Status -eq 'Falhou' -and $_.Source -like 'Pacote / *' }
+                            foreach ($failure in ($failures | ForEach-Object Details)) {
+                                Write-Host "Falha na coleta forense. $failure" -ForegroundColor Red
+                            }
+                        }
+                    }
                     if ($result.Status -eq 'Cancelado') {
                         foreach ($line in $summary) { Write-Host $line }
+                        if ($ElevatedRun -and -not $Silent) { $null = Read-Host 'Pressione Enter para voltar à janela anterior' }
                         if ($NoMenu) { $exitCode = 130; break cases }
                         $index = $steps.Count - 1
                         continue operation
                     }
                 }
                 if (-not $Silent) { foreach ($line in $summary) { Write-Host $line } }
+                if ($ElevatedRun -and -not $Silent) { $null = Read-Host 'Pressione Enter para voltar à janela anterior' }
                 if (-not $NoMenu -and (Read-LogHarvestCompletion -Summary $summary -Directory $folderToOpen -FolderPrompt 'Abrir a pasta do caso?')) {
                     if ($MenuAction) { $MenuAction.Value = 'Menu'; break cases }
                     continue cases

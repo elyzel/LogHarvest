@@ -72,6 +72,46 @@ function Read-LogHarvestPeriod {
     return @{ Action = $action }
 }
 
+function Format-LogHarvestExportHistory {
+    param([string]$Status, [object[]]$History)
+
+    if (-not $History.Count) { return }
+    $labels = [ordered]@{
+        'Falhou' = 'falha','falhas'
+        'Parcial' = 'parcial','parciais'
+        'Completa' = 'completa','completas'
+        'Sem resultados' = 'sem resultados','sem resultados'
+        'Ignorada' = 'ignorada','ignoradas'
+        'Cancelada' = 'cancelada','canceladas'
+        'Não executada' = 'não executada','não executadas'
+    }
+    ''
+    "EXPORTAÇÃO $($Status.ToUpperInvariant())"
+    $counts = foreach ($state in $labels.Keys) {
+        $count = @($History | Where-Object Status -eq $state).Count
+        if ($count -or $state -in 'Falhou','Parcial','Completa','Sem resultados') {
+            $singular, $plural = $labels[$state]
+            $label = if ($count -eq 1) { $singular } else { $plural }
+            "$count $label"
+        }
+    }
+    $counts -join ' | '
+
+    foreach ($state in $labels.Keys) {
+        $entries = @($History | Where-Object Status -eq $state)
+        if (-not $entries.Count) { continue }
+        ''
+        $state.ToUpperInvariant()
+        foreach ($entry in $entries) {
+            "  $($entry.Source)"
+            foreach ($detail in $entry.Details) {
+                if ($detail) { "    $($detail -replace '[\r\n]+', ' ')" }
+            }
+            foreach ($file in $entry.Files) { "    Arquivo  $file" }
+        }
+    }
+}
+
 function Read-LogHarvestCompletion {
     param(
         [string[]]$Summary,
@@ -110,4 +150,4 @@ function Read-LogHarvestCompletion {
     }
 }
 
-Export-ModuleMember -Function Read-LogHarvestDecision, Read-LogHarvestField, Read-LogHarvestPeriod, Read-LogHarvestCompletion
+Export-ModuleMember -Function Read-LogHarvestDecision, Read-LogHarvestField, Read-LogHarvestPeriod, Read-LogHarvestCompletion, Format-LogHarvestExportHistory

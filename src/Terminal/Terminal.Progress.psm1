@@ -35,7 +35,7 @@ function New-LogHarvestProgress {
         [ValidateSet('logs','etapas')][string]$Unit = 'logs'
     )
 
-    $items = foreach ($name in $Names) { @{ Name = $name; Phase = 'Waiting'; Count = 0 } }
+    $items = foreach ($name in $Names) { @{ Name = $name; Phase = 'Waiting'; Count = 0; DurationMs = $null } }
     @{
         View = New-TerminalView -Ascii:$Ascii
         Timer = [Diagnostics.Stopwatch]::StartNew()
@@ -99,12 +99,14 @@ function Update-LogHarvestProgress {
         [Parameter(Mandatory)][ValidateSet('Starting','Reading','Exporting','Done','Partial','Empty','Failed')][string]$Phase,
         [ValidateRange(0,2147483647)][int]$Count,
         [string]$Detail,
-        [ValidateRange(-1,100)][int]$SubPercent = -1
+        [ValidateRange(-1,100)][int]$SubPercent = -1,
+        [Nullable[long]]$DurationMs
     )
 
     $item = $Session.Items[$Index]
     $item.Phase = $Phase
     $item.Count = $Count
+    $item.DurationMs = $DurationMs
     $view = $Session.View
     Update-TerminalViewSize -View $view
     $width = $view.ContentWidth
@@ -164,6 +166,7 @@ function Update-LogHarvestProgress {
                 'Exporting' { $mark = $lead; $status = 'exportando'; $color = 'Cyan' }
                 { $_ -in 'Starting','Reading' } { $mark = $lead; $status = 'em andamento'; $color = 'Cyan' }
             }
+            if ($null -ne $entry.DurationMs) { $status += " / $($entry.DurationMs) ms" }
             $label = Format-TerminalText $entry.Name -Width $nameWidth
             @{ Text = "$mark $label ... $status"; Color = $color }
         }

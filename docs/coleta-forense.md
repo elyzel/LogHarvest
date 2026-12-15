@@ -18,7 +18,7 @@ No Windows, os três perfis incluem fontes do canal Segurança. Use um terminal 
 
 Quando o CIM falha, o coletor do Windows tenta APIs locais alternativas para conexões TCP, rede, serviços, usuários e grupos locais e informações do sistema. O inventário JSON registra `Method` e `PrimaryError` quando usa uma alternativa. Se algum dado continuar inacessível, o manifesto registra a falha ou a limitação. O estado `Vazio` indica que a leitura ocorreu e retornou zero resultados. `Ignorado` identifica um canal opcional ausente, como o Sysmon quando seu canal não existe, ou um EVTX que depende de uma consulta que falhou.
 
-No Windows, a consulta vazia de um canal habilitado é registrada como `Vazio`, e o EVTX correspondente fica sem registros para exportação. Restrições de consulta aparecem separadamente como falhas e o motivo fica no manifesto.
+No Windows, a consulta vazia de um canal habilitado é registrada como `Vazio`, e o EVTX correspondente fica sem registros para exportação. Canais opcionais desabilitados ou ausentes aparecem como `Ignorado`. Falhas de acesso e indisponibilidade de canais obrigatórios continuam registradas como falhas.
 
 | Diretório do caso | Conteúdo |
 | --- | --- |
@@ -32,9 +32,54 @@ O plano usa como referência os inventários e as fontes dos scripts de coleta d
 
 A ferramenta apoia investigações. A coleta em um sistema em execução não substitui uma imagem ou ferramenta forense certificada, e os hashes não garantem validade legal.
 
+## Triagem por prioridade
+
+`-Depth Full` é o padrão e mantém a seleção anterior de fontes. Use `-Depth Triage` na linha de comando ou **Triagem Forense** no menu Windows para capturar inventários voláteis e fontes prioritárias. O parâmetro `-Profile` ainda determina o escopo de interesse. O intervalo e `-MaxEvents` continuam respeitando o contrato de cada formato.
+
+```powershell
+.\LogHarvest.ps1 -Depth Triage -Profile Full -CaseId INC-001 -Examiner Ana -Period Last6Hours -NoMenu
+```
+
+| Camada | Conteúdo |
+| --- | --- |
+| **0**, inventário | Conexões, processos, sessões, rede, serviços e tarefas presentes no plano da plataforma. Na triagem Windows, o inventário de processos preserva os campos disponíveis de PID, criação, caminho e linha de comando. Módulos, assinaturas e hashes de executáveis ficam no inventário completo. |
+| **1**, eventos prioritários | O catálogo ordena fontes por prioridade. A triagem consulta cada fonte e publica seus arquivos brutos antes de consultar a seguinte. No Windows, aplica filtros nativos e evita renderizar descrições. Arquivos EVTX continuam validados pelo conjunto de IDs. No Ubuntu, inclui o journal estruturado e preserva os arquivos de login configurados quando disponíveis. |
+| **2**, coleta completa | A profundidade Full usa o comportamento anterior de seleção, enriquecimento, navegação e artefatos forenses. |
+
+Os novos IDs e canais de triagem são exclusivos dessa profundidade. A disponibilidade depende dos canais habilitados, da auditoria e do acesso. O catálogo guarda camada, prioridade e motivo. [Catálogo Windows](../config/Forensic.Windows.psd1) · [Catálogo Ubuntu](../config/Forensic.Ubuntu.psd1)
+
+`02_events/triage-signals.json` separa os sinais dos eventos originais. As referências usam canal, ID e `RecordId` do Windows. No Ubuntu, usam o cursor do journal ou o número da linha de um arquivo de fallback. Os sinais incluem limpeza de logs, criação de serviços e tarefas, alterações de grupo, marcadores em `ScriptBlock`, autenticação RDP e mudanças na proteção do Defender. A correlação de falhas seguidas de êxito cita os registros associados. São observações para revisão humana. Classificar uma origem de RDP ou WinRM como incomum depende de uma linha de base que a ferramenta ainda não calcula. [Microsoft Learn — eventos do Defender](https://learn.microsoft.com/defender-endpoint/troubleshoot-microsoft-defender-antivirus)
+
+## Histórico incremental do caso
+
+`00_manifest/harvest-history.jsonl` é gravado por um único escritor. Cada linha tem sequência monotônica, ID da execução, UTC, fase, fonte, estado, motivo sanitizado, código aplicável, método, critério temporal, janela, contagem, duração medida, validação, limites e a lista de caminhos relativos, tamanhos e hashes SHA-256. Campos podem ficar vazios quando a etapa não fornece a informação. Os totais do terminal, do manifesto e do relatório HTML vêm desse histórico. O `collection.log` continua guardando os detalhes das fontes.
+
+| Estado | Significado no histórico |
+| --- | --- |
+| `Completa` | A saída foi publicada e recebeu a validação aplicável. Para EVTX, os IDs foram conferidos antes da publicação. |
+| `Vazio` | A consulta terminou sem registros. Arquivos de esquema vazios podem aparecer nesse estado. |
+| `Ignorado` | Fonte ou etapa dependente indisponível, com motivo. |
+| `Parcial` | A etapa tem cobertura incompleta, inclusive quando uma exportação vazia reflete falha de aquisição. |
+| `Falhou` | A fonte ou etapa não pôde ser concluída. |
+| `Cancelado` | Cancelamento cooperativo registrado. |
+
+Cada linha é anexada e descarregada imediatamente. O cancelamento cooperativo fecha o pacote e permite conferir os hashes. Após uma queda abrupta, trate o caso como **não finalizado** e confira apenas as linhas completas e seus artefatos. Uma última linha sem terminador é descartada pelo leitor do LogHarvest e sinalizada em `Truncated`. Um JSON inválido anterior ou uma sequência irregular resultam em erro. O manifesto, o próprio histórico e o HTML são abrangidos pelo SHA-256 do fechamento. Não há assinatura ou encadeamento de linhas.
+
+```powershell
+Import-Module ./src/Forensics/HarvestHistory.psm1
+$history = Read-HarvestHistory ./output/CASE-EXEMPLO/00_manifest/harvest-history.jsonl
+$history.Truncated
+$history.Records | Where-Object status -eq 'Completa' | Select-Object seq, sourceKey, outputFiles
+```
+
+```bash
+while IFS= read -r line; do printf '%s\n' "$line"; done < 00_manifest/harvest-history.jsonl |
+  jq 'select(.status == "Completa") | {seq, sourceKey, outputFiles}'
+```
+
 ## Histórico de navegação
 
-O histórico integra os perfis **Completo** e **Acesso e autenticação**. A coleta usa o executável local `sqlite3` no `PATH`, com suporte às opções `-readonly`, `-json` e `-safe`. O manifesto registra bases encontradas que não puderam ser lidas, incluindo bloqueios do navegador e ausência do executável.
+O histórico integra os perfis **Completo** e **Acesso e autenticação**. A coleta usa o executável local `sqlite3` quando está no `PATH`, com suporte às opções `-readonly`, `-json` e `-safe`. No Windows, se o executável estiver ausente, Chrome, Edge e os demais navegadores Chromium do catálogo usam a biblioteca `winsqlite3.dll` do próprio sistema em modo somente leitura. Esse caminho funciona no Windows 10 versão 1803 ou posterior e no Windows 11, sem instalar um executável ou editar o `PATH`. No Ubuntu e para o Firefox, a coleta continua usando `sqlite3`. O manifesto registra bases encontradas que não puderam ser lidas. [Microsoft — APIs SQLite do Windows](https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis#apis-from-winsqlite3dll)
 
 | Plataforma | Navegadores e locais pesquisados |
 | --- | --- |
@@ -48,6 +93,8 @@ Cada linha representa uma visita persistida e contém data em UTC, navegador, di
 As visitas e os downloads podem incluir registros visíveis no WAL quando o SQLite consegue ler a base aberta. Os resultados dependem do histórico que o perfil ainda conserva, inclusive dados sincronizados quando gravados localmente. URLs, termos e caminhos podem conter dados pessoais. [SQLite em modo WAL](https://www.sqlite.org/wal.html)
 
 ### Downloads e contexto do navegador
+
+No Windows, quando o SQLite retorna bloqueio, o coletor tenta ler uma cópia temporária da base com o WAL ou journal presente. A cópia só é consultada se os hashes dos arquivos coincidirem com os da origem antes e depois da transferência. O relatório registra o uso da cópia. Se a base continuar indisponível, os arquivos de exportação podem conter zero linhas com estado **Parcial** e o detalhe da cobertura. [SQLite — WAL](https://sqlite.org/wal.html)
 
 - **Chromium, Chrome, Edge, Brave, Vivaldi, Opera e Opera GX**. Registra início, término disponível, URL inicial e final da cadeia de redirecionamentos, destino, estado nativo e tamanhos disponíveis. [Esquema de downloads do Chromium](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/history/core/browser/download_database.cc)
 - **Firefox**. Registra as visitas de download do Places. Usa as anotações de destino e metadados quando compatíveis com o registro mais recente da URL. Os campos ficam vazios para registros anteriores ou sem anotação atribuível. [Implementação do histórico de downloads do Firefox](https://raw.githubusercontent.com/mozilla/gecko-dev/master/toolkit/components/downloads/DownloadHistory.sys.mjs)
@@ -78,6 +125,8 @@ Nos perfis **Completo** e **Acesso e autenticação**, `02_events/password-chang
 É um indício para investigar credenciais desatualizadas em serviços, tarefas e clientes de rede. Um logon de rede também pode partir de uma ação manual. A cobertura depende da auditoria, do acesso ao canal Segurança, do intervalo e do limite de eventos por fonte. Para contas de domínio, o registro da troca pode estar no controlador de domínio. Para logins de sites e aplicações, a evidência pode estar nos logs do serviço autenticador ou provedor de identidade.
 
 ## Cobertura dos artefatos complementares
+
+O Windows Activity Cache é preservado em uma pasta por base, com os nomes originais de `ActivitiesCache.db` e dos arquivos auxiliares disponíveis. Se algum membro mudar durante a verificação, a ferramenta tenta copiar o conjunto uma segunda vez. Se o conjunto continuar instável, registra a limitação e segue com as demais fontes.
 
 | Fonte | Cobertura e período |
 | --- | --- |

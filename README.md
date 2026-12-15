@@ -22,6 +22,12 @@ No Windows, abra `Iniciar.bat` e escolha **Análise Forense**. No Ubuntu, use Po
 pwsh -NoProfile -File ./LogHarvest.ps1
 ```
 
+A análise forense usa `-Depth Full` por padrão. Para priorizar inventários voláteis e eventos de alto valor, escolha **Triagem Forense** no menu Windows ou execute:
+
+```powershell
+pwsh -NoProfile -File ./LogHarvest.ps1 -Depth Triage -Profile Full -CaseId INC-001 -Examiner Ana -Period Last6Hours -NoMenu
+```
+
 ## Documentação
 
 - [Extração no Windows](docs/extracao-windows.md) — menu, parâmetros, formatos, catálogo e solução de problemas.

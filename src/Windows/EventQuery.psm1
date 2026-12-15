@@ -34,7 +34,7 @@ function Get-LogAvailability {
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogName)
 
-    $result = [pscustomobject]@{ Available = $true; Detail = ''; Oldest = $false; AccessDenied = $false; Missing = $false }
+    $result = [pscustomobject]@{ Available = $true; Detail = ''; Oldest = $false; AccessDenied = $false; Missing = $false; Disabled = $false }
     if ($LogName -eq '*') { return $result }
 
     $channel = $null
@@ -42,6 +42,7 @@ function Get-LogAvailability {
         $channel = Get-WinEvent -ListLog $LogName
         if (-not $channel.IsEnabled) {
             $result.Available = $false
+            $result.Disabled = $true
             $result.Detail = 'canal desabilitado'
         }
         $result.Oldest = $channel.LogType -in 'Analytical', 'Debug'
@@ -112,7 +113,8 @@ function Invoke-LogQuery {
         [psobject]$ChannelStatus,
         [switch]$IncludeLogonContext,
         [scriptblock]$OnProgress,
-        [ref]$ChannelResults
+        [ref]$ChannelResults,
+        [switch]$IncludeTriageContext
     )
 
     if ($Start -gt $End) { throw 'A data inicial deve ser anterior à data final.' }
@@ -256,6 +258,18 @@ function Invoke-LogQuery {
                                 catch [System.Management.Automation.PipelineStoppedException] { throw }
                                 catch { Write-Verbose 'Contexto de autenticação do evento indisponível.' }
                             }
+                        }
+                        if ($IncludeTriageContext -and $entry.Id -eq 4104 -and
+                            $entry.LogName -eq 'Microsoft-Windows-PowerShell/Operational') {
+                            try {
+                                $xml = [xml]$event.ToXml()
+                                $block = $xml.SelectSingleNode('//*[local-name()="EventData"]/*[local-name()="Data"][@Name="ScriptBlockText"]')
+                                if ($block -and $block.InnerText -match '(?i)\b(?:FromBase64String|Invoke-Expression)\b|(?:^|\s)-EncodedCommand\b') {
+                                    $entry.TriageScriptMarker = $true
+                                }
+                            }
+                            catch [System.Management.Automation.PipelineStoppedException] { throw }
+                            catch { Write-Warning 'Campo ScriptBlockText indisponível para revisão de triagem.' -WarningAction $warningAction }
                         }
                         $events.Add([pscustomobject]$entry)
                     }

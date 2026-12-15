@@ -40,6 +40,8 @@ function Get-UbuntuForensicCollector {
         Invoke-UbuntuInventory 'ps' @('-eo','user,pid,ppid,lstart,comm','--forest')
     } }
     @{ Key = 'sessoes'; Profiles = @('Access'); Read = { Invoke-UbuntuInventory 'who' @('-a') } }
+    @{ Key = 'neighbors'; Profiles = @('Access'); TriageOnly = $true; Read = { Invoke-UbuntuInventory 'ip' @('neigh','show') } }
+    @{ Key = 'routes'; Profiles = @('Access'); TriageOnly = $true; Read = { Invoke-UbuntuInventory 'ip' @('route','show','table','all') } }
     @{ Key = 'servicos'; Profiles = @('Persistence'); Read = {
         Invoke-UbuntuInventory 'systemctl' @('list-units','--type=service','--all','--no-pager')
     } }
@@ -222,7 +224,9 @@ function Get-UbuntuFileEvent {
         $start = $Range.Start.ToUniversalTime()
         $end = $Range.End.ToUniversalTime()
         $anchor = $File.LastWriteTime
+        $lineNumber = 0L
         while ($null -ne ($line = $reader.ReadLine())) {
+            $lineNumber++
             $date = [datetimeoffset]::MinValue
             $message = $line
             if ($line -match '^(?:Start-Date:\s+)?(?<stamp>\d{4}-\d\d-\d\d(?:T|\s+)\d\d:\d\d:\d\d(?:[.]\d+)?(?:Z|[-+]\d\d:\d\d)?)\s*(?<body>.*)$') {
@@ -248,7 +252,7 @@ function Get-UbuntuFileEvent {
                 if ($Matches.ContainsKey(2)) { $date = $date.AddTicks([long]($Matches[2].PadRight(7,'0'))) }
             }
             if ($date -eq [datetimeoffset]::MinValue -or $date.UtcDateTime -lt $start -or $date.UtcDateTime -gt $end) { continue }
-            [pscustomobject]@{ TimeCreated = $date.UtcDateTime; LogName = $File.FullName; Id = $null; Level = ''; ProviderName = ''; MachineName = [Environment]::MachineName; UserId = ''; Message = $message }
+            [pscustomobject]@{ TimeCreated = $date.UtcDateTime; LogName = $File.FullName; Id = $null; RecordId = $lineNumber; Level = ''; ProviderName = ''; MachineName = [Environment]::MachineName; UserId = ''; Message = $message }
         }
     }
     finally {
@@ -307,7 +311,7 @@ function Get-UbuntuForensicEvent {
                     $count++
                     [pscustomobject]@{
                         TimeCreated = [datetimeoffset]::FromUnixTimeMilliseconds(0).AddTicks($micros * 10).UtcDateTime
-                        LogName = $log; Id = $null; Level = $level; ProviderName = $provider
+                        LogName = $log; Id = $null; RecordId = $row['__CURSOR']; Level = $level; ProviderName = $provider
                         MachineName = $row['_HOSTNAME']; UserId = $row['_UID']; Message = $message
                     }
                 }
@@ -394,26 +398,32 @@ function Export-UbuntuForensicRaw {
         $since = $Range.Start.ToString('yyyyMMddHHmmss',[cultureinfo]::InvariantCulture)
         $until = $Range.End.ToString('yyyyMMddHHmmss',[cultureinfo]::InvariantCulture)
         foreach ($name in 'last','lastb') {
+            $path = Join-Path $folder "$name.txt"
+            $temporary = "$path.tmp"
             try {
                 $lines = @(Invoke-UbuntuInventory $name @('-F','-s',$since,'-t',$until))
-                $path = Join-Path $folder "$name.txt"
-                [IO.File]::WriteAllLines($path,[string[]]$lines,[Text.UTF8Encoding]::new($true))
+                [IO.File]::WriteAllLines($temporary,[string[]]$lines,[Text.UTF8Encoding]::new($true))
+                [IO.File]::Move($temporary,$path)
                 $path
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch { Write-Warning "Falha ao coletar $name. $($_.Exception.Message)" }
+            finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
         }
     }
     foreach ($file in Get-UbuntuLogFile -Source $Source) {
+        $dest = Join-Path $folder $file.Name
+        $temporary = "$dest.tmp"
         try {
-            $dest = Join-Path $folder $file.Name
-            [IO.File]::Copy($file.FullName,$dest)
-            [IO.File]::SetLastWriteTimeUtc($dest,$file.LastWriteTimeUtc)
-            [IO.File]::SetLastAccessTimeUtc($dest,$file.LastAccessTimeUtc)
+            [IO.File]::Copy($file.FullName,$temporary)
+            [IO.File]::SetLastWriteTimeUtc($temporary,$file.LastWriteTimeUtc)
+            [IO.File]::SetLastAccessTimeUtc($temporary,$file.LastAccessTimeUtc)
+            [IO.File]::Move($temporary,$dest)
             $dest
         }
         catch [System.Management.Automation.PipelineStoppedException] { throw }
         catch { Write-Warning "Falha ao preservar '$($file.FullName)'. $($_.Exception.Message)" }
+        finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
     }
 }
 

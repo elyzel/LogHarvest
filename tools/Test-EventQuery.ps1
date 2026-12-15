@@ -137,6 +137,24 @@ try {
         if (-not (Test-Path -LiteralPath $result.Files[0] -PathType Leaf)) { throw "$format was not published" }
         "Native $format OK: $($result.Events) records"
     }
+    Import-Module -Name $eventQueryPath -Force
+    Import-Module -Name (Join-Path $PSScriptRoot '../src/Windows/EventExport.psm1')
+    $sample = @(Invoke-LogQuery -LogName System @range -MaxEvents 3 -Quick -Silent | Sort-Object RecordId)
+    if ($sample.Count -ne 3) { throw 'The native EVTX mismatch test needs three eligible System records.' }
+    $before = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.evtx').Count
+    $rejected = $false
+    try {
+        $null = Export-LogEvent -LogName System -LogType Divergent @range -Directory $dir -Format evtx -Events @($sample[0],$sample[2])
+    }
+    catch {
+        if ($_.Exception.Message -notlike '*registros mudaram*') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected -or @(Get-ChildItem -LiteralPath $dir -File -Filter '*.evtx').Count -ne $before) {
+        throw 'A divergent EVTX was published.'
+    }
+    'Native divergent EVTX rejected'
+
     $emptyRange = @{ Start = [datetime]'2000-01-01'; End = [datetime]'2000-01-02' }
     $source = @{ Nome='All'; Key='All'; LogName='*' }
     $result = Invoke-WindowsLogExport -Sources @($source) -Range $emptyRange -Directory $dir -LogPath (Join-Path $dir 'diagnostic.log') -Format txt -MaxEvents 1 -Silent

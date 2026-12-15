@@ -1,0 +1,102 @@
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$collectorModule = Import-Module (Join-Path $PSScriptRoot '../src/Forensics/Collection.psm1') -PassThru -Force
+Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
+& $collectorModule {
+    $script:Calls = [Collections.Generic.List[string]]::new()
+    $script:CancelFixture = $false
+    function script:Import-Module {}
+    function script:Import-PowerShellDataFile {
+        param($LiteralPath)
+        $plan = Microsoft.PowerShell.Utility\Import-PowerShellDataFile -LiteralPath $LiteralPath
+        $plan.Sources = @($plan.Sources | Where-Object Key -in 'System','SecurityExecution','PowerShellClassic')
+        $plan
+    }
+    function script:Get-WindowsForensicCollector {
+        foreach ($key in 'processos','conexoes-tcp','softwares') { @{ Key = $key; Profiles = @('Persistence') } }
+    }
+    function script:Get-WindowsForensicInventory {
+        [CmdletBinding()]param($Collector,[switch]$Quick)
+        $script:Calls.Add("inventory $($Collector.Key) $Quick")
+        @{ Data = @('fixture') }
+    }
+    function script:Get-WindowsForensicSourceStatus { param($Channel); [pscustomobject]@{ Missing = $false; Disabled = $false } }
+    function script:Get-WindowsForensicEvent {
+        [CmdletBinding()]param($Source,$Range,$MaxEvents,$ChannelStatus,[switch]$Quick)
+        $script:Calls.Add("query $($Source.Key) $Quick")
+        if ($Source.Key -eq 'System') {
+            $expected = if ($Quick) { '104,7045,7034,7036,7040,41,6005,6006,6008,1074' } else { '104,7045,41,6008' }
+            if (($Source.Ids -join ',') -ne $expected) { throw 'The selection changed.' }
+        }
+        [pscustomobject]@{
+            TimeCreated = $Range.Start; LogName = $Source.Channel; Id = $Source.Ids[0]
+            Level = 'Info'; ProviderName = 'Microsoft-Windows-Eventlog'; MachineName = 'Fixture'; UserId = ''
+            Account = ''; RemoteAddress = ''; Message = ''; RecordId = 1
+        }
+    }
+    function script:Export-WindowsForensicRaw {
+        [CmdletBinding()]param($Source,$Range,$Directory,$Events)
+        $script:Calls.Add("export $($Source.Key)")
+        $path = Join-Path $Directory ($Source.Key + '.fixture')
+        [IO.File]::WriteAllText($path, 'fixture')
+        $path
+    }
+    function script:Assert-LogHarvestContinue {
+        if ($script:CancelFixture -and $script:Calls -contains 'export SecurityExecution') {
+            throw [OperationCanceledException]::new('fixture cancellation')
+        }
+    }
+    function script:Export-ForensicFileArtifacts { param($Platform,$Profile,$Range,$Directory); @{Files=@();Steps=@()} }
+    function script:Get-WindowsLogCoverage {
+        param($Channels,$RequestedStart)
+        foreach ($channel in $Channels) { [pscustomobject]@{Channel=$channel;Error=$null} }
+    }
+}
+
+$parent = [IO.Path]::GetTempPath()
+$root = Join-Path $parent ('logharvest-triage-test-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($root)
+try {
+    $settings = @{
+        Platform = 'Windows'; Profile = 'Persistence'; CaseId = 'TEST'; Examiner = 'Fixture'; Directory = $root
+        Range = [pscustomobject]@{ Start = (Get-Date).AddHours(-1); End = Get-Date }; Silent = $true
+    }
+    $full = Invoke-ForensicCollection @settings
+    $fullCalls = (& $collectorModule { $script:Calls -join '|' })
+    if ($full.EventCount -ne 2 -or $fullCalls -notlike '*inventory softwares False*' -or $fullCalls -like '*PowerShellClassic*') {
+        throw "Legacy Full plan changed: $fullCalls"
+    }
+
+    & $collectorModule { $script:Calls.Clear() }
+    $triage = Invoke-ForensicCollection @settings -Depth Triage
+    $triageCalls = (& $collectorModule { $script:Calls -join '|' })
+    if ($triage.EventCount -ne 3 -or $triageCalls -notlike 'inventory conexoes-tcp True|inventory processos True|query SecurityExecution True|export SecurityExecution|query System True|export System|query PowerShellClassic True|export PowerShellClassic') {
+        throw "Triage did not publish sources in priority order: $triageCalls"
+    }
+    $signals = ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $triage.Path '02_events/triage-signals.json') -Raw)
+    if ($signals.Count -ne 1 -or $signals[0].Channel -ne 'System' -or $signals[0].RecordId -ne 1 -or
+        $signals[0].PSObject.Properties['Message']) { throw 'Triage signal lost its source or copied the raw event body.' }
+    $normalized = ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $triage.Path '02_events/events.json') -Raw)
+    if (($normalized.LogName -join ',') -ne 'Security,System,Windows PowerShell' -or
+        $normalized[0].PSObject.Properties['RecordId']) { throw 'The triage tie-breaker or legacy JSON schema changed.' }
+
+    & $collectorModule { $script:Calls.Clear(); $script:CancelFixture = $true }
+    $cancelled = Invoke-ForensicCollection @settings -Depth Triage -TerminalProgress
+    $ledger = (Read-HarvestHistory (Join-Path $cancelled.Path '00_manifest/harvest-history.jsonl')).Records
+    if ($cancelled.Status -ne 'Cancelado' -or ($ledger.status -join ',') -ne 'Completa,Completa,Completa,Cancelado' -or
+        $ledger[2].sourceKey -ne 'SecurityExecution' -or -not (Test-Path -LiteralPath $cancelled.HashFile)) {
+        throw 'Cancellation lost a published source or left the case without checksums.'
+    }
+    foreach ($file in ($ledger | ForEach-Object outputFiles)) {
+        if ((Get-FileHash -LiteralPath (Join-Path $cancelled.Path $file.path)).Hash -ne $file.sha256) { throw 'Cancelled case evidence changed.' }
+    }
+    "OK Full, priority Triage and cooperative cancellation on PowerShell $($PSVersionTable.PSVersion)"
+}
+finally {
+    Remove-Module -ModuleInfo $collectorModule
+    $resolved = (Resolve-Path -LiteralPath $root).Path
+    if ($resolved -eq $root -and $resolved.StartsWith((Join-Path $parent 'logharvest-triage-test-'), [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

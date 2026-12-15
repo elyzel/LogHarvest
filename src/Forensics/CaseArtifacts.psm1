@@ -2,6 +2,13 @@
 $ErrorActionPreference = 'Stop'
 $script:Utf8Bom = [Text.UTF8Encoding]::new($true)
 
+function Publish-CaseFile {
+    param([string]$Temporary, [string]$Destination)
+
+    if ([IO.File]::Exists($Destination)) { [IO.File]::Replace($Temporary, $Destination, [NullString]::Value) }
+    else { [IO.File]::Move($Temporary, $Destination) }
+}
+
 function Write-CaseJson {
     <#
     .SYNOPSIS
@@ -20,7 +27,13 @@ function Write-CaseJson {
     )
 
     $json = ConvertTo-Json -InputObject $Value -Depth 8
-    [IO.File]::WriteAllText($Path,$json + [Environment]::NewLine,$script:Utf8Bom)
+    $destination = [IO.Path]::GetFullPath($Path)
+    $temporary = "$destination.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllText($temporary,$json + [Environment]::NewLine,$script:Utf8Bom)
+        Publish-CaseFile $temporary $destination
+    }
+    finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
 }
 
 function Write-CaseCsv {
@@ -46,27 +59,33 @@ function Write-CaseCsv {
 
     $encoding = 'UTF8'
     if ($PSVersionTable.PSVersion.Major -ge 6) { $encoding = 'utf8BOM' }
-    if ($Rows.Count -eq 0) {
-        $header = '"' + ($Columns -join '";"') + '"'
-        [IO.File]::WriteAllText($Path,$header + [Environment]::NewLine,$script:Utf8Bom)
-        return
-    }
-
-    & {
-        foreach ($row in $Rows) {
-            $fields = [ordered]@{}
-            foreach ($column in $Columns) {
-                $value = $row.$column
-                if ($value -is [string]) {
-                    $value = $value -replace '[\r\n]+',' '
-                    # A versão JSON preserva o conteúdo integral do registro.
-                    if ($value -match '^\s*[=+@-]') { $value = "'" + $value }
-                }
-                $fields[$column] = $value
-            }
-            [pscustomobject]$fields
+    $destination = [IO.Path]::GetFullPath($Path)
+    $temporary = "$destination.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        if ($Rows.Count -eq 0) {
+            $header = '"' + ($Columns -join '";"') + '"'
+            [IO.File]::WriteAllText($temporary,$header + [Environment]::NewLine,$script:Utf8Bom)
         }
-    } | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding $encoding -WarningAction SilentlyContinue -Delimiter ';'
+        else {
+            & {
+                foreach ($row in $Rows) {
+                    $fields = [ordered]@{}
+                    foreach ($column in $Columns) {
+                        $value = $row.$column
+                        if ($value -is [string]) {
+                            $value = $value -replace '[\r\n]+',' '
+                            # A versão JSON preserva o conteúdo integral do registro.
+                            if ($value -match '^\s*[=+@-]') { $value = "'" + $value }
+                        }
+                        $fields[$column] = $value
+                    }
+                    [pscustomobject]$fields
+                }
+            } | Export-Csv -LiteralPath $temporary -NoTypeInformation -Encoding $encoding -WarningAction SilentlyContinue -Delimiter ';'
+        }
+        Publish-CaseFile $temporary $destination
+    }
+    finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
 }
 
 function Get-CaseIndicator {
@@ -100,6 +119,78 @@ function Get-CaseIndicator {
     }
 }
 
+function Get-CaseTriageSignals {
+    param([object[]]$Records)
+
+    $seen = @{}
+    $failedLogons = @{}
+    foreach ($record in $Records) {
+        $event = $record.Event
+        $key = "$($event.LogName)/$($record.RecordId)"
+        if ($null -ne $record.RecordId) {
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
+        }
+        $signal = @(Get-CaseIndicator -Event $event)
+        $references = @()
+        if ($event.Platform -eq 'Windows') {
+            switch ($event.LogName) {
+                'Security' {
+                    if ($event.EventId -eq 4697) { $signal += 'Instalação de serviço' }
+                    if ($event.EventId -eq 4702) { $signal += 'Alteração de tarefa agendada' }
+                    if ($event.EventId -in 4728,4732,4756) { $signal += 'Inclusão em grupo. Verificar o grupo de destino.' }
+                }
+                'Microsoft-Windows-TaskScheduler/Operational' {
+                    if ($event.EventId -eq 140) { $signal += 'Alteração de tarefa agendada' }
+                }
+                'Microsoft-Windows-PowerShell/Operational' {
+                    if ($record.ScriptMarker) { $signal += 'Marcador de codificação ou avaliação de código em ScriptBlock. Revisar contexto.' }
+                }
+                'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational' {
+                    if ($event.EventId -eq 1149) { $signal += 'Autenticação RDP registrada. Revisar origem e sessão.' }
+                }
+                'Microsoft-Windows-Windows Defender/Operational' {
+                    if ($event.EventId -eq 1116) { $signal += 'Detecção registrada pelo Defender' }
+                    if ($event.EventId -eq 5001) { $signal += 'Proteção em tempo real desativada' }
+                }
+            }
+        }
+        $logonFailure = ($event.LogName -eq 'Security' -and $event.EventId -eq 4625) -or
+            ($event.Platform -eq 'Ubuntu' -and $event.Message -match '(?i)\bfailed password\b')
+        $logonSuccess = ($event.LogName -eq 'Security' -and $event.EventId -eq 4624) -or
+            ($event.Platform -eq 'Ubuntu' -and $event.Message -match '(?i)\baccepted \S+ for\b')
+        $ip = $null
+        if (($logonFailure -or $logonSuccess) -and $event.Account -and
+            [Net.IPAddress]::TryParse($event.RemoteAddress, [ref]$ip)) {
+            $identity = "$($event.MachineName)|$($event.Account)|$ip"
+            if ($logonFailure) {
+                if (-not $failedLogons.ContainsKey($identity)) { $failedLogons[$identity] = [Collections.Generic.Queue[object]]::new() }
+                $queue = $failedLogons[$identity]
+                $queue.Enqueue($record)
+                if ($queue.Count -gt 5) { [void]$queue.Dequeue() }
+            }
+            elseif ($failedLogons.ContainsKey($identity)) {
+                $queue = $failedLogons[$identity]
+                $elapsed = [datetimeoffset]::Parse($event.TimeCreatedUtc) - [datetimeoffset]::Parse($queue.Peek().Event.TimeCreatedUtc)
+                if ($queue.Count -eq 5 -and $elapsed.TotalMinutes -le 10) {
+                    $signal += 'Cinco falhas seguidas de êxito na mesma conta e origem em até dez minutos.'
+                    $references = @($queue | ForEach-Object {
+                        [ordered]@{ Channel = $_.Event.LogName; EventId = $_.Event.EventId; RecordId = $_.RecordId }
+                    })
+                }
+                $failedLogons.Remove($identity)
+            }
+        }
+        foreach ($description in $signal) {
+            [pscustomobject][ordered]@{
+                TimeCreatedUtc = $event.TimeCreatedUtc; Channel = $event.LogName; EventId = $event.EventId
+                RecordId = $record.RecordId; SourceKey = $record.SourceKey; Signal = $description
+                RelatedRecords = $references
+            }
+        }
+    }
+}
+
 function Write-CaseReport {
     <#
     .SYNOPSIS
@@ -117,10 +208,15 @@ function Write-CaseReport {
     param(
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Path,
         [Parameter(Mandatory)][System.Collections.IDictionary]$Metadata,
-        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Indicators
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Indicators,
+        [object[]]$HarvestRecords = @(),
+        [object[]]$TriageSignals = @()
     )
 
-    $writer = [IO.StreamWriter]::new($Path,$false,$script:Utf8Bom)
+    $destination = [IO.Path]::GetFullPath($Path)
+    $temporary = "$destination.$([guid]::NewGuid().ToString('N')).tmp"
+    $published = $false
+    $writer = [IO.StreamWriter]::new($temporary,$false,$script:Utf8Bom)
     try {
         $writer.WriteLine('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Relatório forense</title><style>body{color:#162434;background:#f6f8fa;font:16px system-ui;margin:2rem}table{width:100%;border-collapse:collapse;background:white;margin-bottom:1.5rem}td,th{padding:.6rem;text-align:left;border:1px solid #ccd7e2;vertical-align:top;overflow-wrap:anywhere}th{background:#1d3d57;color:white}td{white-space:pre-wrap}</style>')
         $caseName = [Net.WebUtility]::HtmlEncode([string]$Metadata.CaseName)
@@ -150,7 +246,39 @@ function Write-CaseReport {
             }
             $writer.WriteLine('</tr>')
         }
-        $writer.WriteLine('</table><h2>Sinais para revisão humana</h2>')
+        $writer.WriteLine('</table>')
+        if ($Metadata.Contains('HarvestTotals')) {
+            $writer.WriteLine('<h2>Histórico da colheita</h2>')
+            $totals = foreach ($state in $Metadata.HarvestTotals.Keys) { "$state $($Metadata.HarvestTotals[$state])" }
+            $writer.WriteLine('<p>' + [Net.WebUtility]::HtmlEncode(($totals -join ' | ')) + '</p>')
+            $writer.WriteLine('<table><tr><th>Hora UTC</th><th>Fase</th><th>Fonte</th><th>Estado</th><th>Registros</th><th>ms</th><th>Arquivos</th></tr>')
+            foreach ($record in $HarvestRecords) {
+                $writer.Write('<tr>')
+                foreach ($field in 'utcTime','phase','sourceKey','status','recordCount','durationMs') {
+                    $writer.Write('<td>' + [Net.WebUtility]::HtmlEncode([string]$record.$field) + '</td>')
+                }
+                $links = foreach ($file in $record.outputFiles) {
+                    $escaped = ($file.path.Split('/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+                    '<a href="../' + $escaped + '">' + [Net.WebUtility]::HtmlEncode($file.path) + '</a>'
+                }
+                $writer.WriteLine('<td>' + ($links -join '<br>') + '</td></tr>')
+            }
+            $writer.WriteLine('</table>')
+        }
+        if ($Metadata.Contains('TriageSignalCount')) {
+            $writer.WriteLine('<h2>Sinais de triagem para revisão humana</h2>')
+            $writer.WriteLine(('<p>{0} sinal(is). <a href="../02_events/triage-signals.json">Arquivo JSON com referências</a></p>' -f $Metadata.TriageSignalCount))
+            $writer.WriteLine('<table><tr><th>Hora UTC</th><th>Canal</th><th>Evento</th><th>Registro</th><th>Sinal</th></tr>')
+            foreach ($signal in ($TriageSignals | Select-Object -First 200)) {
+                $writer.Write('<tr>')
+                foreach ($field in 'TimeCreatedUtc','Channel','EventId','RecordId','Signal') {
+                    $writer.Write('<td>' + [Net.WebUtility]::HtmlEncode([string]$signal.$field) + '</td>')
+                }
+                $writer.WriteLine('</tr>')
+            }
+            $writer.WriteLine('</table>')
+        }
+        $writer.WriteLine('<h2>Sinais para revisão humana</h2>')
         $displayCount = [math]::Min(200,$Indicators.Count)
         $writer.WriteLine("<p>Exibindo $displayCount de $($Indicators.Count) sinais. Consulte a linha do tempo para examinar os registros.</p>")
         $writer.WriteLine('<table><tr><th>Hora UTC</th><th>Canal</th><th>Sinal</th><th>Mensagem</th></tr>')
@@ -162,8 +290,15 @@ function Write-CaseReport {
             $writer.WriteLine('</tr>')
         }
         $writer.WriteLine('</table></html>')
+        $published = $true
     }
-    finally { $writer.Dispose() }
+    finally {
+        try {
+            $writer.Dispose()
+            if ($published) { Publish-CaseFile $temporary $destination }
+        }
+        finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+    }
 }
 
 function Add-CaseStep {
@@ -229,4 +364,4 @@ function Get-CaseExportHistory {
     }
 }
 
-Export-ModuleMember -Function Write-CaseJson, Write-CaseCsv, Get-CaseIndicator, Write-CaseReport, Add-CaseStep, Get-CaseExportHistory
+Export-ModuleMember -Function Write-CaseJson, Write-CaseCsv, Get-CaseIndicator, Get-CaseTriageSignals, Write-CaseReport, Add-CaseStep, Get-CaseExportHistory

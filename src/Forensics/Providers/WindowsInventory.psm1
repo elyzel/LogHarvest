@@ -129,6 +129,8 @@ function Get-WindowsAdditionalCollector {
 }
 
 function Get-WindowsProcessEvidence {
+    param([switch]$Quick)
+
     $files = @{}
     try {
         $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate,CommandLine)
@@ -138,6 +140,14 @@ function Get-WindowsProcessEvidence {
         $processes = @(Get-Process | Select-Object @{n='ProcessId';e={$_.Id}},ParentProcessId,Name,@{n='ExecutablePath';e={$_.Path}},CreationDate,CommandLine)
     }
     foreach ($process in $processes) {
+        if ($Quick) {
+            [pscustomobject]@{
+                ProcessId = $process.ProcessId; ParentProcessId = $process.ParentProcessId; Name = $process.Name
+                ExecutablePath = $process.ExecutablePath; CreationDate = $process.CreationDate; CommandLine = $process.CommandLine
+                Executable = $null; Modules = @(); ModuleError = $null
+            }
+            continue
+        }
         $path = $process.ExecutablePath
         $file = $null
         if ($path -and $path -match '^[A-Za-z]:[\\/]') {

@@ -34,6 +34,19 @@ Execute os scripts nos dois PowerShells do Windows. O primeiro usa fontes contro
 
 ## Coleta forense
 
+### Publicação, triagem e interrupção
+
+Execute em Windows PowerShell 5.1 e PowerShell 7. Os dois primeiros testes usam dados controlados. O terceiro usa o canal System local em um intervalo fixo, exporta para um diretório temporário e publica apenas métricas e hashes de comparação.
+
+```powershell
+.\tools\Test-HarvestHistory.ps1
+.\tools\Test-ForensicTriage.ps1
+.\tools\Measure-ForensicCollection.ps1 -Depth Full
+.\tools\Measure-ForensicCollection.ps1 -Depth Triage
+```
+
+O teste do histórico verifica a publicação atômica sob erro de I/O, o hash por artefato, um processo de teste encerrado após a primeira publicação e a tolerância a uma última linha truncada. O teste do orquestrador verifica o padrão Full, a ordem da triagem, o cancelamento cooperativo, as referências dos sinais e o esquema legado dos eventos. O benchmark checa os registros do EVTX, os hashes do ledger e do pacote e a equivalência dos totais do manifesto com os do terminal. Preserve o mesmo canal, intervalo e limite ao comparar os valores de `SelectionSha256`. [Linha de base e escopo](diagnostico.md)
+
 Execute um perfil com `-MaxEvents 3`, confira os cinco diretórios do pacote e valide os hashes. Em um host sem acesso a todas as fontes, confira os detalhes das etapas parciais no manifesto. [Comandos e validação SHA-256](coleta-forense.md#conferir-os-hashes)
 
 ### Histórico final no terminal
@@ -43,6 +56,10 @@ Na coleta forense e na extração de eventos do Windows, confira a lista agrupad
 ### Histórico de navegação
 
 Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt` e o link no relatório HTML. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)
+
+No Windows, execute `./tools/Test-BrowserSqliteFallback.ps1` nos dois PowerShells. O teste usa `sqlite3` para preparar uma base sintética e gerar a referência. Em seguida, remove o executável do `PATH` da sessão de teste, compara a saída de Chrome e Edge e verifica se o hash da base foi preservado. O teste também mantém um bloqueio exclusivo com um valor confirmado no WAL e verifica sua recuperação pelos dois leitores.
+
+Execute `./tools/Test-ActivityCacheSnapshot.ps1` para conferir que uma base estável e seus arquivos auxiliares são preservados juntos, e que um conjunto incompleto ou instável não é publicado.
 
 ### Downloads e arquivos forenses
 

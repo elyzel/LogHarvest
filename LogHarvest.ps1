@@ -56,7 +56,8 @@ param(
     [switch]$Ascii,
     [Parameter(DontShow)][switch]$SkipWelcome,
     [Parameter(DontShow)][ref]$MenuAction,
-    [Parameter(DontShow)][switch]$ElevatedRun
+    [Parameter(DontShow)][switch]$ElevatedRun,
+    [ValidateSet('Full','Triage')][string]$Depth = 'Full'
 )
 
 Set-StrictMode -Version Latest
@@ -228,7 +229,7 @@ try {
                             if (-not $destination) { $destination = Get-LogHarvestOutputDirectory -DefaultPath $defaultFolder -Path $OutputPath }
                             $currentProfile = $profiles | Where-Object { $_.Value -eq $selectedProfile }
                             Write-Host "Análise Forense | $hostPlatform | $privilege" -ForegroundColor Cyan
-                            Write-Host "$selectedCaseName | $($currentProfile.Label) | $selectedExaminer"
+                            Write-Host "$selectedCaseName | $($currentProfile.Label) | $Depth | $selectedExaminer"
                             Write-Host "$($range.Start.ToString('dd/MM/yyyy HH:mm',$culture)) até $($range.End.ToString('dd/MM/yyyy HH:mm',$culture))"
                             Write-Host "Destino $destination"
                             try {
@@ -279,6 +280,7 @@ try {
                 if ($elevate) {
                     $elevated = @{
                         Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $caseIdentifier; CaseName = $selectedCaseName
+                        Depth = $Depth
                         Examiner = $selectedExaminer; Notes = [string]$selectedNotes; MaxEvents = $MaxEvents
                         Start = $range.Start; End = $range.End; OutputPath = $destination
                         NoMenu = $true; Silent = [bool]$Silent; Ascii = [bool]$Ascii; ElevatedRun = $true
@@ -296,6 +298,7 @@ try {
                 else {
                     $settings = @{
                         Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $caseIdentifier; CaseName = $selectedCaseName
+                        Depth = $Depth
                         Examiner = $selectedExaminer; Notes = $selectedNotes; Range = $range; Directory = $destination; MaxEvents = $MaxEvents
                         Privilege = $privilege; Silent = $Silent; TerminalProgress = (-not $NoMenu -or $ElevatedRun); Ascii = $Ascii
                     }

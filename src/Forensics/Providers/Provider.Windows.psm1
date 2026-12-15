@@ -128,11 +128,12 @@ function Get-ServiceSnapshotFromScm {
 
 function Get-WindowsForensicInventory {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Collector)
+    param([Parameter(Mandatory)][hashtable]$Collector, [switch]$Quick)
 
     $ErrorActionPreference = 'Stop'
     try {
-        return @{ Data = @(& $Collector.Read) }
+        $read = if ($Quick -and $Collector.ContainsKey('ReadQuick')) { $Collector.ReadQuick } else { $Collector.Read }
+        return @{ Data = @(& $read) }
     }
     catch [Microsoft.Management.Infrastructure.CimException] {
         if (-not $Collector.ContainsKey('Fallback')) { throw }
@@ -161,7 +162,7 @@ function Get-WindowsForensicCollector {
         Read = { Get-NetTCPConnection -ErrorAction Stop | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort,State,OwningProcess }
         Fallback = @{ Method = 'netstat -ano'; Read = { Get-TcpSnapshotFromNetstat } }
     }
-    @{ Key = 'processos'; Profiles = @('Persistence'); Read = { Get-WindowsProcessEvidence } }
+    @{ Key = 'processos'; Profiles = @('Persistence'); Read = { Get-WindowsProcessEvidence }; ReadQuick = { Get-WindowsProcessEvidence -Quick } }
     @{ Key = 'sessoes'; Profiles = @('Access'); Read = {
         $rows = & (Join-Path $env:SystemRoot 'System32\quser.exe') 2>&1
         if ($LASTEXITCODE -ne 0) { throw "quser retornou $LASTEXITCODE. $($rows -join ' ')" }
@@ -275,12 +276,13 @@ function Get-WindowsForensicEvent {
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][hashtable]$Source,
         [Parameter(Mandatory)][psobject]$Range,
         [ValidateRange(0,2147483647)][int]$MaxEvents,
-        [psobject]$ChannelStatus
+        [psobject]$ChannelStatus,
+        [switch]$Quick
     )
 
     $filter = @{ LogName = $Source.Channel; Start = $Range.Start; End = $Range.End }
     if ($Source.ContainsKey('Ids')) { $filter.Id = $Source.Ids }
-    Invoke-LogQuery @filter -MaxEvents $MaxEvents -ChannelStatus $ChannelStatus -Silent -IncludeLogonContext
+    Invoke-LogQuery @filter -MaxEvents $MaxEvents -ChannelStatus $ChannelStatus -Silent -IncludeLogonContext -Quick:$Quick -IncludeTriageContext:$Quick
 }
 
 function Export-WindowsForensicRaw {

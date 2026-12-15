@@ -1,6 +1,7 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'UserProfiles.psm1')
+Import-Module (Join-Path $PSScriptRoot 'SqliteSnapshot.psm1')
 
 function Get-ForensicArtifactSource {
     [CmdletBinding()]
@@ -125,8 +126,44 @@ function Export-ForensicFileArtifacts {
             continue
         }
         foreach ($warning in $warnings) { $steps.Add(@{ Source = $spec.Key; Status = 'Atenção'; Detail = [string]$warning }) }
+        if ($spec.Key -eq 'windows-activity') {
+            $bundleNames = 'ActivitiesCache.db','ActivitiesCache.db-wal','ActivitiesCache.db-shm','ActivitiesCache.db-journal'
+            foreach ($group in ($files | Where-Object Name -in $bundleNames | Group-Object DirectoryName)) {
+                $database = Join-Path $group.Name 'ActivitiesCache.db'
+                if (-not $seen.Add($database)) { continue }
+                $snapshot = $null
+                $published = $false
+                try {
+                    $targetFolder = Join-Path $Directory $spec.Key
+                    [void][IO.Directory]::CreateDirectory($targetFolder)
+                    try { $snapshot = New-ForensicSqliteSnapshot -Database $database -Parent $targetFolder -IncludeSharedMemory }
+                    catch [IO.InvalidDataException] {
+                        Start-Sleep -Milliseconds 150
+                        $snapshot = New-ForensicSqliteSnapshot -Database $database -Parent $targetFolder -IncludeSharedMemory
+                    }
+                    $name = '{0:D6}' -f ($rows.Count + 1)
+                    [IO.Directory]::Move($snapshot.Directory, (Join-Path $targetFolder $name))
+                    $published = $true
+                    foreach ($member in $snapshot.Files) {
+                        $rows.Add([pscustomobject][ordered]@{
+                            Source = $spec.Key; SourcePath = $member.FullName; File = "$($spec.Key)/$name/$($member.Name)"
+                            Filter = $spec.Filter; Length = $member.Length; CreationUtc = $member.CreationTimeUtc.ToString('o')
+                            LastWriteUtc = $member.LastWriteTimeUtc.ToString('o')
+                        })
+                    }
+                }
+                catch [System.Management.Automation.PipelineStoppedException] { throw }
+                catch {
+                    $steps.Add(@{ Source = $spec.Key; Status = 'Atenção'; Detail = "$database. Conjunto SQLite não preservado. $($_.Exception.Message)" })
+                }
+                finally {
+                    if ($snapshot -and -not $published) { Remove-ForensicSqliteSnapshot $snapshot.Database }
+                }
+            }
+            $files = @($files | Where-Object Name -notin $bundleNames)
+        }
         foreach ($file in $files) {
-            $target = $null
+            $temporary = $null
             try {
                 $changed = $file.LastWriteTimeUtc
                 if ($spec.Filter -eq 'LastWriteUtc' -and ($changed -lt $start -or $changed -gt $end)) { continue }
@@ -138,12 +175,13 @@ function Export-ForensicFileArtifacts {
                 $extension = if ($file.Extension -match '^\.[A-Za-z0-9_-]{1,32}$') { $file.Extension } else { '' }
                 $name = '{0:D6}{1}' -f ($rows.Count + 1), $extension
                 $target = [IO.Path]::Combine($targetFolder, $name)
-                [IO.File]::Copy($file.FullName, $target)
+                $temporary = "$target.tmp"
+                [IO.File]::Copy($file.FullName, $temporary)
                 $file.Refresh()
                 if (-not $file.Exists -or $file.Length -ne $length -or $file.LastWriteTimeUtc -ne $changed) {
-                    [IO.File]::Delete($target)
                     throw 'O arquivo mudou durante a leitura.'
                 }
+                [IO.File]::Move($temporary, $target)
                 $rows.Add([pscustomobject][ordered]@{
                     Source = $spec.Key; SourcePath = $file.FullName; File = "$($spec.Key)/$name"
                     Filter = $spec.Filter; Length = $length; CreationUtc = $created.ToString('o')
@@ -153,9 +191,9 @@ function Export-ForensicFileArtifacts {
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch {
-                if ([IO.File]::Exists($target)) { [IO.File]::Delete($target) }
                 $steps.Add(@{ Source = $spec.Key; Status = 'Atenção'; Detail = "$($file.FullName). $($_.Exception.Message)" })
             }
+            finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
         }
     }
     foreach ($key in ($specs.Key | Sort-Object -Unique)) {

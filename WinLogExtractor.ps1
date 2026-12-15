@@ -119,6 +119,7 @@ try {
         @{ Label = 'Extração Rápida'; Value = 'Quick'; Available = $true; Detail = 'Metadados em CSV da última hora' }
         @{ Label = 'Extração Completa'; Value = 'Complete'; Available = $true; Detail = 'Todos os logs ativos' }
         @{ Label = 'Análise Forense'; Value = 'Forensic'; Available = $true; Detail = 'Evidências, manifesto e SHA-256' }
+        @{ Label = 'Triagem Forense'; Value = 'ForensicTriage'; Available = $true; Detail = 'Inventários voláteis e eventos prioritários' }
     )
     $firstRun = $true
     :menu while ($true) {
@@ -140,9 +141,10 @@ try {
                 if ($Silent -or -not (Open-LogHarvestWelcome -Platform Windows -Privilege $privilege -Ascii:$Ascii)) { break }
                 continue
             }
-            if ($mode -eq 'Forensic') {
+            if ($mode -in 'Forensic','ForensicTriage') {
                 $menuAction = 'Exit'
                 $forensicArgs = @{ MaxEvents = $MaxEvents; Silent = $Silent; Ascii = $Ascii; SkipWelcome = $true; MenuAction = [ref]$menuAction }
+                if ($mode -eq 'ForensicTriage') { $forensicArgs.Depth = 'Triage' }
                 if ($chosenPeriod) { $forensicArgs.Period = $chosenPeriod }
                 if ($OutputPath) { $forensicArgs.OutputPath = $OutputPath }
                 & (Join-Path $PSScriptRoot 'LogHarvest.ps1') @forensicArgs @givenDates

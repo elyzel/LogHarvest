@@ -5,6 +5,7 @@ $collectorModule = Import-Module (Join-Path $PSScriptRoot '../src/Forensics/Coll
 Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
 & $collectorModule {
     $script:Calls = [Collections.Generic.List[string]]::new()
+    $script:ProgressCalls = [Collections.Generic.List[string]]::new()
     $script:CancelFixture = $false
     function script:Import-Module {}
     function script:Import-PowerShellDataFile {
@@ -23,7 +24,8 @@ Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
     }
     function script:Get-WindowsForensicSourceStatus { param($Channel); [pscustomobject]@{ Missing = $false; Disabled = $false } }
     function script:Get-WindowsForensicEvent {
-        [CmdletBinding()]param($Source,$Range,$MaxEvents,$ChannelStatus,[switch]$Quick)
+        [CmdletBinding()]param($Source,$Range,$MaxEvents,$ChannelStatus,[switch]$Quick,[scriptblock]$OnProgress)
+        if ($OnProgress) { & $OnProgress @{ Processed = 0 } }
         $script:Calls.Add("query $($Source.Key) $Quick")
         if ($Source.Key -eq 'System') {
             $expected = if ($Quick) { '104,7045,7034,7036,7040,41,6005,6006,6008,1074' } else { '104,7045,41,6008' }
@@ -34,9 +36,14 @@ Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
             Level = 'Info'; ProviderName = 'Microsoft-Windows-Eventlog'; MachineName = 'Fixture'; UserId = ''
             Account = ''; RemoteAddress = ''; Message = ''; RecordId = 1
         }
+        if ($OnProgress) { & $OnProgress @{ Processed = 1 } }
     }
     function script:Export-WindowsForensicRaw {
-        [CmdletBinding()]param($Source,$Range,$Directory,$Events)
+        [CmdletBinding()]param($Source,$Range,$Directory,$Events,[scriptblock]$OnValidationProgress)
+        if ($OnValidationProgress) {
+            & $OnValidationProgress 0 $Events.Count
+            & $OnValidationProgress $Events.Count $Events.Count
+        }
         $script:Calls.Add("export $($Source.Key)")
         $path = Join-Path $Directory ($Source.Key + '.fixture')
         [IO.File]::WriteAllText($path, 'fixture')
@@ -47,6 +54,17 @@ Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
             throw [OperationCanceledException]::new('fixture cancellation')
         }
     }
+    function script:New-LogHarvestProgress {
+        param($Names,[switch]$Ascii,$Unit)
+        @{ Names = $Names }
+    }
+    function script:Update-LogHarvestProgress {
+        param($Session,$Index,$Phase,$Count,$Total,$SubPercent,$DurationMs)
+        if ($Phase -in 'Reading','Validating') {
+            $script:ProgressCalls.Add("$($Session.Names[$Index])|${Phase}|${Count}|${Total}")
+        }
+    }
+    function script:Close-LogHarvestProgress { param($Session) }
     function script:Export-ForensicFileArtifacts { param($Platform,$Profile,$Range,$Directory); @{Files=@();Steps=@()} }
     function script:Get-WindowsLogCoverage {
         param($Channels,$RequestedStart)
@@ -62,10 +80,16 @@ try {
         Platform = 'Windows'; Profile = 'Persistence'; CaseId = 'TEST'; Examiner = 'Fixture'; Directory = $root
         Range = [pscustomobject]@{ Start = (Get-Date).AddHours(-1); End = Get-Date }; Silent = $true
     }
-    $full = Invoke-ForensicCollection @settings
+    $settings.Silent = $false
+    $full = Invoke-ForensicCollection @settings -TerminalProgress
+    $settings.Silent = $true
     $fullCalls = (& $collectorModule { $script:Calls -join '|' })
     if ($full.EventCount -ne 2 -or $fullCalls -notlike '*inventory softwares False*' -or $fullCalls -like '*PowerShellClassic*') {
         throw "Legacy Full plan changed: $fullCalls"
+    }
+    $progressCalls = & $collectorModule { $script:ProgressCalls.ToArray() }
+    foreach ($expected in 'Eventos / System|Reading|0|','Eventos / System|Reading|1|','Brutos / System|Validating|0|1','Brutos / System|Validating|1|1') {
+        if ($expected -notin $progressCalls) { throw "Full terminal progress missing: $expected" }
     }
 
     & $collectorModule { $script:Calls.Clear() }

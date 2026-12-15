@@ -9,7 +9,7 @@ $script:QuickColumns = @('TimeCreated', 'Id', 'Level', 'ProviderName', 'LogName'
 function Export-NativeEventLog {
     <#
     .SYNOPSIS
-    Exporta registros originais de um canal e confere a contagem.
+    Exporta registros originais de um canal e confere todos os RecordIds selecionados.
     .PARAMETER Path
     Caminho temporário para o EVTX.
     .PARAMETER LogName
@@ -24,6 +24,8 @@ function Export-NativeEventLog {
     IDs usados na consulta original.
     .PARAMETER Level
     Níveis usados na consulta original.
+    .PARAMETER OnValidationProgress
+    Recebe o número de IDs conferidos e o total esperado.
     .EXAMPLE
     Export-NativeEventLog -Path $arquivo -LogName System -Start $inicio -End $fim -Events $eventos
     #>
@@ -35,7 +37,8 @@ function Export-NativeEventLog {
         [Parameter(Mandatory)][datetime]$End,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][object[]]$Events,
         [ValidateRange(0, 65535)][int[]]$Id,
-        [ValidateRange(1, 5)][int[]]$Level
+        [ValidateRange(1, 5)][int[]]$Level,
+        [scriptblock]$OnValidationProgress
     )
 
     if ($LogName -eq '*') { throw 'EVTX está disponível apenas para um canal por vez.' }
@@ -70,18 +73,33 @@ function Export-NativeEventLog {
     }
 
     $unexpectedRecord = $false
+    $checked = 0
+    $validated = 0
+    if ($OnValidationProgress) { $null = & $OnValidationProgress 0 $Events.Count }
+    $reader = [Diagnostics.Eventing.Reader.EventLogReader]::new(
+        $Path, [Diagnostics.Eventing.Reader.PathType]::FilePath)
     try {
-        Get-WinEvent -Path $Path -Oldest | ForEach-Object {
-            try { if (-not $recordIds.Remove([long]$_.RecordId)) { $unexpectedRecord = $true } }
-            finally { $_.Dispose() }
+        $reader.BatchSize = 128
+        while ($null -ne ($event = $reader.ReadEvent())) {
+            try {
+                $recordId = $event.RecordId
+                if ($null -ne $recordId -and $recordIds.Remove([long]$recordId)) {
+                    $validated++
+                }
+                else { $unexpectedRecord = $true }
+                $checked++
+                if ($OnValidationProgress -and ($checked % 32) -eq 0) {
+                    $null = & $OnValidationProgress $validated $Events.Count
+                }
+            }
+            finally { $event.Dispose() }
         }
     }
-    catch {
-        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { throw }
-    }
+    finally { $reader.Dispose() }
     if ($recordIds.Count -ne 0 -or $unexpectedRecord) {
         throw 'Os registros mudaram entre a consulta e a exportação EVTX. Tente novamente.'
     }
+    if ($OnValidationProgress) { $null = & $OnValidationProgress $validated $Events.Count }
 }
 
 function Export-LogEvent {
@@ -108,6 +126,8 @@ function Export-LogEvent {
     IDs usados para consultar os eventos.
     .PARAMETER Level
     Níveis usados para consultar os eventos.
+    .PARAMETER OnValidationProgress
+    Recebe o número de IDs conferidos e o total esperado durante a validação de EVTX.
     .EXAMPLE
     Export-LogEvent -Events $eventos -Format csv -Directory $pasta -LogType System -LogName System -Start $inicio -End $fim
     #>
@@ -122,7 +142,8 @@ function Export-LogEvent {
         [Parameter(Mandatory)][datetime]$End,
         [ValidateRange(0, 65535)][int[]]$Id,
         [ValidateRange(1, 5)][int[]]$Level,
-        [switch]$Quick
+        [switch]$Quick,
+        [scriptblock]$OnValidationProgress
     )
 
     $Format = $Format.ToLowerInvariant()
@@ -137,7 +158,7 @@ function Export-LogEvent {
             $filters = @{}
             if ($null -ne $Id -and $Id.Count -gt 0) { $filters.Id = $Id }
             if ($null -ne $Level -and $Level.Count -gt 0) { $filters.Level = $Level }
-            Export-NativeEventLog -Path $tempPath -LogName $LogName -Start $Start -End $End -Events $Events @filters
+            Export-NativeEventLog -Path $tempPath -LogName $LogName -Start $Start -End $End -Events $Events @filters -OnValidationProgress $OnValidationProgress
         }
         else {
             $columns = $script:Columns

@@ -125,3 +125,35 @@ Três execuções por cenário e versão de código, no mesmo host, com `-Quick`
 A diferença no modo agregado do Windows PowerShell 5.1 compara uma interrupção com uma consulta que termina. Os intervalos do cenário System variam e a amostra é pequena para atribuir ganho de desempenho. Esta linha de base mede a consulta. O consumo de memória, os volumes maiores e os tempos por formato e estágio ficam para a próxima medição.
 
 O teste nativo com `-Native` passou nos dois PowerShells. Publicou dois registros de System em TXT e em EVTX, exercitando o caminho de validação nativa. Em `All`, consultou 137 canais, retornou zero registros e manteve um aviso de cobertura, com estado final **Parcial** e nenhum TXT publicado. O teste controlado também passou nas duas versões. Permanecem pendentes a matriz de volumes e formatos, a coleta Ubuntu em ambiente compatível e os testes de destino cheio, rotação, retomada e concorrência.
+
+## Benchmark forense de 500 eventos
+
+Foram feitas 12 execuções nativas no mesmo host, três por combinação de PowerShell e profundidade. O benchmark isolou o canal Windows `System`, usou o perfil `Persistence` e aplicou a mesma janela (`2026-12-07T03:00:00Z` a `2026-12-14T03:00:00Z`) e o mesmo limite de 500 eventos. Os dois modos usaram o mesmo plano de teste para esse canal, sem filtros distintos de ID, outros canais ou inventários. As saídas incluíram EVTX, CSV, JSON e HTML.
+
+As células mostram a mediana e a faixa observada em milissegundos.
+
+| PowerShell | Modo | Até publicar o EVTX | Coleta e fechamento | Hash e gravação do ledger |
+| --- | --- | ---: | ---: | ---: |
+| 5.1.26100.10248 | Full | 3.936 (3.870–5.032) | 4.633 (4.628–6.230) | 77,7 (68,6–122,4) |
+| 5.1.26100.10248 | Triage | 2.992 (2.722–3.786) | 3.951 (3.858–5.268) | 122,8 (110,0–180,8) |
+| 7.7.0 | Full | 3.146 (3.069–3.854) | 3.871 (3.616–4.926) | 82,1 (55,4–127,0) |
+| 7.7.0 | Triage | 1.999 (1.937–2.522) | 2.575 (2.518–3.774) | 116,1 (78,6–142,2) |
+
+O tempo até o EVTX usa o registro de publicação em `collection.log`, após a validação nativa. O tempo total inclui o fechamento do pacote. A coluna do ledger mede o cálculo dos hashes dos artefatos registrados, a serialização e a gravação das linhas.
+
+`Triage` reduziu a mediana até o EVTX em **24,0%** no 5.1 e **36,5%** no 7.7. A mediana do tempo total caiu **14,7%** e **33,5%**, respectivamente. As faixas do tempo total se sobrepõem nos dois PowerShells. São resultados de três amostras por modo em um único canal, suficientes para descrever o cenário medido. O ganho em uma coleta multicanal ainda precisa ser medido.
+
+**Equivalência dos EVTX.** Cada um dos 12 arquivos continha os mesmos 500 registros de `System`, na mesma ordem de leitura por `Get-WinEvent -Path`. O script comparou a sequência de `RecordId` entre as três execuções de cada combinação, sem reordená-la. As quatro combinações produziram o mesmo `SelectionSha256` da sequência, `chOk8ITfKM++Mq8mRNh298iSPuRGLMOyZZ5z5wZEyQE=` (Base64). Também passaram a conferência dos hashes de artefatos do ledger, dos checksums do pacote e dos totais do manifesto e do terminal.
+
+Para reproduzir no Windows, `pwsh.exe` deve apontar para a série 7.7.
+
+```powershell
+foreach ($exe in 'powershell.exe', 'pwsh.exe') {
+    foreach ($depth in 'Full', 'Triage') {
+        & $exe -NoProfile -File .\tools\Measure-ForensicCollection.ps1 -Runs 3 -Depth $depth -MaxEvents 500 `
+            -Start '2026-12-07T00:00:00' -End '2026-12-14T00:00:00'
+    }
+}
+```
+
+As datas no comando são locais. Compare `PowerShell`, `StartUtc`, `EndUtc` e `SelectionSha256` entre as saídas.

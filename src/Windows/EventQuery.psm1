@@ -160,6 +160,7 @@ function Invoke-LogQuery {
             $processed = 0
             $activity = 'Consultando eventos do Windows'
             if ($OnProgress) {
+                $progressTimer = [Diagnostics.Stopwatch]::StartNew()
                 $null = & $OnProgress @{ Channel = $channel.Name; ChannelIndex = $channelIndex; ChannelCount = $channels.Count; Processed = 0 }
             }
             elseif (-not $Silent) {
@@ -181,10 +182,11 @@ function Invoke-LogQuery {
                     $event = $_
                     try {
                         $processed++
-                        if ($OnProgress -and ($processed % 200) -eq 0) {
+                        if ($OnProgress -and (($processed % 32) -eq 0 -or $progressTimer.ElapsedMilliseconds -ge 500)) {
                             $null = & $OnProgress @{ Channel = $channel.Name; ChannelIndex = $channelIndex; ChannelCount = $channels.Count; Processed = $processed }
+                            $progressTimer.Restart()
                         }
-                        elseif (-not $Silent -and ($processed % 200) -eq 0) {
+                        elseif (-not $Silent -and -not $OnProgress -and ($processed % 200) -eq 0) {
                             Write-Progress -Activity $activity -Status "$($channel.Name) - $processed eventos lidos"
                         }
                         $entry = [ordered]@{
@@ -282,6 +284,9 @@ function Invoke-LogQuery {
                 if ($readErrors -notcontains $_) { $readErrors = @($readErrors) + $_ }
             }
 
+            if ($OnProgress -and $processed) {
+                $null = & $OnProgress @{ Channel = $channel.Name; ChannelIndex = $channelIndex; ChannelCount = $channels.Count; Processed = $processed }
+            }
             $channelErrors = @($readErrors | Where-Object FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*')
             if ($ChannelResults) {
                 $state = if ($channelErrors.Count) {

@@ -310,6 +310,18 @@ function Invoke-ForensicCollection {
                             Add-CaseStep $metadata $log 'Eventos' $source.Key 'Ignorado' $skippedSources[$source.Key]
                             continue
                         }
+                        if ($TerminalProgress) {
+                            $progressIndex = $completed - 1
+                            $checkBack = Get-Command Assert-LogHarvestContinue -CommandType Function
+                            $updateProgress = Get-Command Update-LogHarvestProgress -CommandType Function
+                            $query.OnProgress = {
+                                param($progress)
+                                & $checkBack
+                                if ($terminal) {
+                                    & $updateProgress -Session $terminal -Index $progressIndex -Phase Reading -Count $progress.Processed
+                                }
+                            }.GetNewClosure()
+                        }
                     }
                     $entries = @(& "Get-${Platform}ForensicEvent" @query -WarningAction SilentlyContinue -WarningVariable warnings)
                     if ($MaxEvents -gt 0 -and $entries.Count -gt $MaxEvents) {
@@ -348,7 +360,7 @@ function Invoke-ForensicCollection {
                     if ($entries.Count -eq 0) { $status = 'Vazio' }
                     Add-CaseStep $metadata $log 'Eventos' $source.Key $status "$($entries.Count) evento(s)"
                 }
-                catch [System.Management.Automation.PipelineStoppedException] { $stageState = $null; throw }
+                catch [System.Management.Automation.PipelineStoppedException], [OperationCanceledException] { $stageState = $null; throw }
                 catch { $stageState = 'Failed'; Add-CaseStep $metadata $log 'Eventos' $source.Key 'Falhou' $_.Exception.Message }
                 finally {
                     if ($terminal -and $stageState) {
@@ -399,6 +411,22 @@ function Invoke-ForensicCollection {
                         }
                         $export.Events = $selectedBySource[$source.Key]
                         $rawCount = $export.Events.Count
+                        if ($TerminalProgress) {
+                            $progressIndex = $completed - 1
+                            $checkBack = Get-Command Assert-LogHarvestContinue -CommandType Function
+                            $updateProgress = Get-Command Update-LogHarvestProgress -CommandType Function
+                            if ($terminal) {
+                                & $updateProgress -Session $terminal -Index $progressIndex -Phase Exporting
+                            }
+                            $export.OnValidationProgress = {
+                                param($validated, $expected)
+                                & $checkBack
+                                if ($terminal) {
+                                    $percent = [int][math]::Floor(100 * $validated / $expected)
+                                    & $updateProgress -Session $terminal -Index $progressIndex -Phase Validating -Count $validated -Total $expected -SubPercent $percent
+                                }
+                            }.GetNewClosure()
+                        }
                     }
                     $files = @(& "Export-${Platform}ForensicRaw" @export -WarningAction SilentlyContinue -WarningVariable warnings)
                     $status = 'Concluído'
@@ -409,7 +437,7 @@ function Invoke-ForensicCollection {
                     if ($isWindowsHost -and $files.Count) { $validation = 'EVTX: IDs conferidos' }
                     Add-CaseStep $metadata $log 'Brutos' $source.Key $status "$($files.Count) arquivo(s)" -Files $relativeFiles
                 }
-                catch [System.Management.Automation.PipelineStoppedException] { $stageState = $null; throw }
+                catch [System.Management.Automation.PipelineStoppedException], [OperationCanceledException] { $stageState = $null; throw }
                 catch { $stageState = 'Failed'; Add-CaseStep $metadata $log 'Brutos' $source.Key 'Falhou' $_.Exception.Message }
                 finally {
                     if ($stageState) {

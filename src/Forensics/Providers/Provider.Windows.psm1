@@ -277,12 +277,13 @@ function Get-WindowsForensicEvent {
         [Parameter(Mandatory)][psobject]$Range,
         [ValidateRange(0,2147483647)][int]$MaxEvents,
         [psobject]$ChannelStatus,
-        [switch]$Quick
+        [switch]$Quick,
+        [scriptblock]$OnProgress
     )
 
     $filter = @{ LogName = $Source.Channel; Start = $Range.Start; End = $Range.End }
     if ($Source.ContainsKey('Ids')) { $filter.Id = $Source.Ids }
-    Invoke-LogQuery @filter -MaxEvents $MaxEvents -ChannelStatus $ChannelStatus -Silent -IncludeLogonContext -Quick:$Quick -IncludeTriageContext:$Quick
+    Invoke-LogQuery @filter -MaxEvents $MaxEvents -ChannelStatus $ChannelStatus -Silent -IncludeLogonContext -Quick:$Quick -IncludeTriageContext:$Quick -OnProgress $OnProgress
 }
 
 function Export-WindowsForensicRaw {
@@ -305,12 +306,13 @@ function Export-WindowsForensicRaw {
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][hashtable]$Source,
         [Parameter(Mandatory)][psobject]$Range,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Directory,
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][object[]]$Events
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][object[]]$Events,
+        [scriptblock]$OnValidationProgress
     )
 
     $filter = @{ LogName = $Source.Channel; Start = $Range.Start; End = $Range.End }
     if ($Source.ContainsKey('Ids')) { $filter.Id = $Source.Ids }
-    Export-LogEvent @filter -Events $Events -LogType $Source.Key -Directory $Directory -Format evtx
+    Export-LogEvent @filter -Events $Events -LogType $Source.Key -Directory $Directory -Format evtx -OnValidationProgress $OnValidationProgress
 }
 
 function Get-WindowsLogCoverage {

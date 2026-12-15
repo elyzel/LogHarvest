@@ -35,7 +35,7 @@ function New-LogHarvestProgress {
         [ValidateSet('logs','etapas')][string]$Unit = 'logs'
     )
 
-    $items = foreach ($name in $Names) { @{ Name = $name; Phase = 'Waiting'; Count = 0; DurationMs = $null } }
+    $items = foreach ($name in $Names) { @{ Name = $name; Phase = 'Waiting'; Count = 0; DurationMs = $null; Total = $null } }
     @{
         View = New-TerminalView -Ascii:$Ascii
         Timer = [Diagnostics.Stopwatch]::StartNew()
@@ -96,25 +96,30 @@ function Update-LogHarvestProgress {
     param(
         [Parameter(Mandatory)][hashtable]$Session,
         [Parameter(Mandatory)][ValidateRange(0,2147483647)][int]$Index,
-        [Parameter(Mandatory)][ValidateSet('Starting','Reading','Exporting','Done','Partial','Empty','Failed')][string]$Phase,
+        [Parameter(Mandatory)][ValidateSet('Starting','Reading','Exporting','Validating','Done','Partial','Empty','Failed')][string]$Phase,
         [ValidateRange(0,2147483647)][int]$Count,
         [string]$Detail,
         [ValidateRange(-1,100)][int]$SubPercent = -1,
-        [Nullable[long]]$DurationMs
+        [Nullable[long]]$DurationMs,
+        [Nullable[int]]$Total
     )
 
     $item = $Session.Items[$Index]
+    $phaseChanged = $item.Phase -ne $Phase
+    $validationFinished = $Phase -eq 'Validating' -and $Count -eq $Total -and $item.Count -ne $Count
     $item.Phase = $Phase
     $item.Count = $Count
     $item.DurationMs = $DurationMs
+    $item.Total = $Total
     $view = $Session.View
+    if (-not $phaseChanged -and -not $validationFinished -and $view.Interactive -and
+        $Phase -in 'Reading','Validating' -and $Session.Timer.ElapsedMilliseconds - $Session.LastDraw -lt 450) { return }
+    if (-not $view.Interactive -and $Phase -in 'Reading','Exporting','Validating') { return }
     Update-TerminalViewSize -View $view
     $width = $view.ContentWidth
     $barWidth = 28 + [int][math]::Floor(($width - 62) / 2)
     $nameWidth = [math]::Min(43,30 + [int][math]::Floor(($width - 62) / 4))
     $elapsed = $Session.Timer.Elapsed
-    if ($view.Interactive -and $Phase -eq 'Reading' -and $Session.Timer.ElapsedMilliseconds - $Session.LastDraw -lt 450) { return }
-    if (-not $view.Interactive -and $Phase -in 'Reading','Exporting') { return }
 
     $Session.LastDraw = $Session.Timer.ElapsedMilliseconds
     $total = $Session.Items.Count
@@ -164,7 +169,9 @@ function Update-LogHarvestProgress {
                 'Empty' { $mark = '-'; $status = 'sem resultados'; $color = 'Gray' }
                 'Failed' { $mark = '!'; $status = 'falhou'; $color = 'Yellow' }
                 'Exporting' { $mark = $lead; $status = 'exportando'; $color = 'Cyan' }
-                { $_ -in 'Starting','Reading' } { $mark = $lead; $status = 'em andamento'; $color = 'Cyan' }
+                'Reading' { $mark = $lead; $status = "$($entry.Count.ToString('N0',$culture)) eventos lidos"; $color = 'Cyan' }
+                'Validating' { $mark = $lead; $status = "$($entry.Count.ToString('N0',$culture))/$($entry.Total.ToString('N0',$culture)) IDs conferidos"; $color = 'Cyan' }
+                'Starting' { $mark = $lead; $status = 'em andamento'; $color = 'Cyan' }
             }
             if ($null -ne $entry.DurationMs) { $status += " / $($entry.DurationMs) ms" }
             $label = Format-TerminalText $entry.Name -Width $nameWidth

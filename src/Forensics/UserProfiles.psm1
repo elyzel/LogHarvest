@@ -1,20 +1,161 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Get-WindowsProfileRegistration {
+    foreach ($profile in Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop) {
+        $path = $null
+        try { $path = Get-ItemPropertyValue -LiteralPath $profile.PSPath -Name ProfileImagePath -ErrorAction Stop }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { Write-Warning "Falha ao ler o registro do perfil '$($profile.PSChildName)'. $($_.Exception.Message)" }
+        [pscustomobject]@{
+            SID = $profile.PSChildName
+            ProfilePath = if ($path) { [Environment]::ExpandEnvironmentVariables($path) }
+        }
+    }
+}
+
+function Read-WindowsRegisteredUserProfile {
+    foreach ($profile in Get-WindowsProfileRegistration) {
+        # ProfileList pode conservar chaves .bak que não são registros ativos.
+        if ($profile.SID -notmatch '^S-1-\d+(?:-\d+)+$') { continue }
+        $sid = [Security.Principal.SecurityIdentifier]::new($profile.SID)
+        $domain = $null
+        $name = $null
+        $type = 'Unresolved'
+        try {
+            $account = $sid.Translate([Security.Principal.NTAccount]).Value
+            $domain, $name = $account -split '\\', 2
+            if (-not $name) { $name = $domain; $domain = $null }
+            if ($domain -eq [Environment]::MachineName) { $type = 'Local' }
+            elseif ($sid.Value -in 'S-1-5-18','S-1-5-19','S-1-5-20') { $type = 'System' }
+            elseif ($domain -and $sid.IsAccountSid() -and $domain -notin 'AzureAD','MicrosoftAccount','BUILTIN') { $type = 'Domain' }
+            else { $type = 'External' }
+        }
+        catch [Security.Principal.IdentityNotMappedException] {
+            # O SID registrado continua sendo a evidência quando o nome não pode ser resolvido.
+        }
+        [pscustomobject]@{
+            Name = $name; Domain = $domain; SID = $sid.Value
+            AccountType = $type; ProfilePath = $profile.ProfilePath
+        }
+    }
+}
+
+function Get-LocalAccountCreationEvents {
+    param([string[]]$SIDs)
+
+    $dates = @{}
+    if ($SIDs.Count) {
+        try {
+            Get-WinEvent -FilterHashtable @{ LogName = 'Security'; ProviderName = 'Microsoft-Windows-Security-Auditing'; Id = 4720 } -Oldest -ErrorAction Stop |
+                ForEach-Object {
+                    $event = $_
+                    try {
+                        $xml = [xml]$event.ToXml()
+                        $target = $xml.SelectSingleNode("//*[local-name()='EventData']/*[local-name()='Data'][@Name='TargetSid']")
+                        if ($target -and $target.InnerText -in $SIDs -and $event.TimeCreated -and -not $dates.ContainsKey($target.InnerText)) {
+                            $dates[$target.InnerText] = @{
+                                Utc = $event.TimeCreated.ToUniversalTime().ToString('o')
+                                RecordId = $event.RecordId
+                            }
+                        }
+                    }
+                    finally { $event.Dispose() }
+                }
+        }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') {
+                Write-Verbose "Datas de criação no log Segurança indisponíveis. $($_.Exception.Message)"
+            }
+        }
+    }
+    $dates
+}
+
+function Get-DomainAccountCreationDates {
+    param([string]$Domain, [string[]]$SIDs)
+
+    $dates = @{}
+    $directory = $root = $search = $results = $null
+    try {
+        $context = [DirectoryServices.ActiveDirectory.DirectoryContext]::new('Domain', $Domain)
+        $directory = [DirectoryServices.ActiveDirectory.Domain]::GetDomain($context)
+        $root = $directory.GetDirectoryEntry()
+        $search = [DirectoryServices.DirectorySearcher]::new($root)
+        $search.ClientTimeout = [timespan]::FromSeconds(5)
+        $search.ServerTimeLimit = [timespan]::FromSeconds(5)
+        $filters = foreach ($value in $SIDs) {
+            $sid = [Security.Principal.SecurityIdentifier]::new($value)
+            $bytes = [byte[]]::new($sid.BinaryLength)
+            $sid.GetBinaryForm($bytes, 0)
+            $encoded = [BitConverter]::ToString($bytes).Replace('-', '\')
+            "(objectSid=\$encoded)"
+        }
+        $search.Filter = "(&(objectCategory=person)(objectClass=user)(|$($filters -join '')))"
+        [void]$search.PropertiesToLoad.AddRange([string[]]@('objectSid', 'whenCreated'))
+        $results = $search.FindAll()
+        foreach ($result in $results) {
+            $properties = $result.Properties
+            if (-not $properties['objectsid'].Count -or -not $properties['whencreated'].Count) { continue }
+            $sid = [Security.Principal.SecurityIdentifier]::new([byte[]]$properties['objectsid'][0], 0)
+            $created = [datetime]$properties['whencreated'][0]
+            if ($created.Kind -eq [DateTimeKind]::Unspecified) { $created = [datetime]::SpecifyKind($created, [DateTimeKind]::Utc) }
+            $dates[$sid.Value] = $created.ToUniversalTime().ToString('o')
+        }
+    }
+    catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch { Write-Verbose "Datas de criação de contas do domínio '$Domain' indisponíveis. $($_.Exception.Message)" }
+    finally {
+        foreach ($resource in $results, $search, $root, $directory) { if ($null -ne $resource) { $resource.Dispose() } }
+    }
+    $dates
+}
+
+function Add-WindowsAccountCreationEvidence {
+    param([object[]]$Accounts, [switch]$RegisteredProfiles)
+
+    $locals = @($Accounts | Where-Object { $_.SID -and (-not $RegisteredProfiles -or $_.AccountType -eq 'Local') } | ForEach-Object SID)
+    $localDates = Get-LocalAccountCreationEvents -SIDs $locals
+    $domainDates = @{}
+    if ($RegisteredProfiles) {
+        foreach ($group in ($Accounts | Where-Object AccountType -eq Domain | Group-Object Domain)) {
+            $dates = Get-DomainAccountCreationDates -Domain $group.Name -SIDs @($group.Group | ForEach-Object SID)
+            foreach ($sid in $dates.Keys) { $domainDates[$sid] = $dates[$sid] }
+        }
+    }
+    foreach ($account in $Accounts) {
+        $date = $source = $recordId = $null
+        if ($account.SID -and $localDates.ContainsKey($account.SID)) {
+            $date = $localDates[$account.SID].Utc
+            $source = 'Security/4720'
+            $recordId = $localDates[$account.SID].RecordId
+        }
+        elseif ($account.SID -and $domainDates.ContainsKey($account.SID)) {
+            $date = $domainDates[$account.SID]
+            $source = 'ActiveDirectory/whenCreated'
+        }
+        $account | Add-Member -NotePropertyMembers @{
+            AccountCreatedUtc = $date; AccountCreationSource = $source; AccountCreationRecordId = $recordId
+        } -PassThru
+    }
+}
+
+function Get-WindowsRegisteredUserProfile {
+    Add-WindowsAccountCreationEvidence -Accounts @(Read-WindowsRegisteredUserProfile) -RegisteredProfiles
+}
+
 function Get-ForensicUserHome {
     param([string]$Platform)
 
     $currentHome = [Environment]::GetFolderPath('UserProfile')
     if ($currentHome) { $currentHome }
     if ($Platform -eq 'Windows') {
-        try { $profiles = Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop }
+        try { $profiles = @(Get-WindowsProfileRegistration) }
         catch [System.Management.Automation.PipelineStoppedException] { throw }
         catch { Write-Warning "Falha ao listar os perfis do Windows. $($_.Exception.Message)"; return }
         foreach ($profile in $profiles) {
-            try { $path = Get-ItemPropertyValue -LiteralPath $profile.PSPath -Name ProfileImagePath -ErrorAction Stop }
-            catch [System.Management.Automation.PipelineStoppedException] { throw }
-            catch { Write-Warning "Falha ao ler o registro do perfil '$($profile.PSChildName)'. $($_.Exception.Message)"; continue }
-            if ($path) { [Environment]::ExpandEnvironmentVariables($path) }
+            if ($profile.ProfilePath) { $profile.ProfilePath }
         }
     }
     else {
@@ -128,4 +269,4 @@ function Get-ForensicBrowserProfile {
     }
 }
 
-Export-ModuleMember -Function Get-ForensicUserHome, Get-ForensicProfileComparison, Get-ForensicUserProfile, Get-ForensicBrowserProfile, Get-ForensicPathAttributes
+Export-ModuleMember -Function Get-ForensicUserHome, Get-ForensicProfileComparison, Get-ForensicUserProfile, Get-ForensicBrowserProfile, Get-ForensicPathAttributes, Get-WindowsRegisteredUserProfile, Add-WindowsAccountCreationEvidence

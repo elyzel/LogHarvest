@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '../../Windows/EventQuery.psm1')
 Import-Module (Join-Path $PSScriptRoot '../../Windows/EventExport.psm1')
 Import-Module (Join-Path $PSScriptRoot 'WindowsInventory.psm1')
+Import-Module (Join-Path $PSScriptRoot '../UserProfiles.psm1')
 
 function Get-TcpSnapshotFromNetstat {
     $lines = @(& (Join-Path $env:SystemRoot 'System32/netstat.exe') -ano 2>&1)
@@ -214,9 +215,13 @@ function Get-WindowsForensicCollector {
     } }
     @{
         Key = 'usuarios-locais'; Profiles = @('Access')
-        Read = { Get-CimInstance Win32_UserAccount -Filter 'LocalAccount = TRUE' -ErrorAction Stop | Select-Object Name,Disabled,Lockout,SID,Domain }
-        Fallback = @{ Method = 'Get-LocalUser e ADSI'; Read = { Get-LocalUserSnapshot } }
+        Read = {
+            $accounts = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount = TRUE' -ErrorAction Stop | Select-Object Name,Disabled,Lockout,SID,Domain)
+            Add-WindowsAccountCreationEvidence -Accounts $accounts
+        }
+        Fallback = @{ Method = 'Get-LocalUser e ADSI'; Read = { Add-WindowsAccountCreationEvidence -Accounts @(Get-LocalUserSnapshot) } }
     }
+    @{ Key = 'perfis-usuarios'; Profiles = @(); Read = { Get-WindowsRegisteredUserProfile } }
     @{
         Key = 'grupos-locais'; Profiles = @('Access')
         Read = {

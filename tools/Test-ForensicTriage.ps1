@@ -16,10 +16,17 @@ Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
     }
     function script:Get-WindowsForensicCollector {
         foreach ($key in 'processos','conexoes-tcp','softwares') { @{ Key = $key; Profiles = @('Persistence') } }
+        @{ Key = 'perfis-usuarios'; Profiles = @() }
     }
     function script:Get-WindowsForensicInventory {
         [CmdletBinding()]param($Collector,[switch]$Quick)
         $script:Calls.Add("inventory $($Collector.Key) $Quick")
+        if ($Collector.Key -eq 'perfis-usuarios') {
+            return @{ Data = @([pscustomobject]@{
+                Name = 'analista'; Domain = 'LAB'; SID = 'S-1-5-21-42-11-12-1001'
+                AccountType = 'Domain'; ProfilePath = 'C:\Users\analista'
+            }) }
+        }
         @{ Data = @('fixture') }
     }
     function script:Get-WindowsForensicSourceStatus { param($Channel); [pscustomobject]@{ Missing = $false; Disabled = $false } }
@@ -116,6 +123,11 @@ try {
     }
     foreach ($relative in '02_events/browser-history.csv','02_events/browser-downloads.csv','01_volatile/credential-storage.json') {
         if (-not [IO.File]::Exists((Join-Path $full.Path $relative))) { throw "Full acquisition skipped $relative." }
+    }
+    $profilesPath = Join-Path $full.Path '01_volatile/perfis-usuarios.json'
+    $profiles = Get-Content -LiteralPath $profilesPath -Raw | ConvertFrom-Json
+    if ($profiles.Data.Count -ne 1 -or $profiles.Data[0].AccountType -ne 'Domain' -or $profiles.Data[0].Name -ne 'analista') {
+        throw 'The registered profiles inventory did not preserve the domain account.'
     }
     $relative = '03_raw/artifacts/startup-files/000002.ini'
     $hash = (Get-FileHash -LiteralPath (Join-Path $full.Path $relative)).Hash.ToLowerInvariant()

@@ -18,6 +18,8 @@ No Windows, os três perfis incluem fontes do canal Segurança. Use um terminal 
 
 Quando o CIM falha, o coletor do Windows tenta APIs locais alternativas para conexões TCP, rede, serviços, usuários e grupos locais e informações do sistema. O inventário JSON registra `Method` e `PrimaryError` quando usa uma alternativa. Se algum dado continuar inacessível, o manifesto registra a falha ou a limitação. O estado `Vazio` indica que a leitura ocorreu e retornou zero resultados. `Ignorado` identifica um canal opcional ausente, como o Sysmon quando seu canal não existe, ou um EVTX que depende de uma consulta que falhou.
 
+Na coleta completa do Windows com o perfil Completo ou Acesso, `01_volatile/grupos-locais.json` inclui os membros diretos de cada grupo local com nome, SID, tipo e origem quando disponíveis. O estado da leitura de membros fica em `MembershipStatus`. Uma falha em um grupo permite continuar a coleta dos demais.
+
 No Windows, a consulta vazia de um canal habilitado é registrada como `Vazio`, e o EVTX correspondente fica sem registros para exportação. Canais opcionais desabilitados ou ausentes aparecem como `Ignorado`. Falhas de acesso e indisponibilidade de canais obrigatórios continuam registradas como falhas.
 
 | Diretório do caso | Conteúdo |
@@ -26,7 +28,7 @@ No Windows, a consulta vazia de um canal habilitado é registrada como `Vazio`, 
 | `01_volatile` | Inventários locais, com horário UTC de captura. |
 | `02_events` | Eventos normalizados em CSV e JSON. Completo e Acesso incluem arquivos `browser-history` e `browser-downloads` nos dois formatos, além de `browser-context.json`. |
 | `03_raw` | EVTX no Windows. Journal, logs de texto e registros `last`/`lastb` no Ubuntu. O subdiretório `artifacts` guarda arquivos adicionais e `index.json` com origem e critério temporal. |
-| `04_report` | Linha do tempo ordenada por UTC e relatório HTML com sinais para revisão humana. |
+| `04_report` | Linha do tempo ordenada por UTC em CSV e indicadores para revisão humana em JSON. |
 
 O plano usa como referência os inventários e as fontes dos scripts de coleta de incidente de Windows 10/11 e Ubuntu 24.04. Os catálogos ficam em `config/Forensic.Windows.psd1` e `config/Forensic.Ubuntu.psd1`. A coleta preserva impressões digitais de chaves SSH quando disponíveis. O pacote pode conter dados pessoais e conteúdo sensível dos próprios logs. Guarde-o em um destino com acesso restrito, de preferência em um volume dedicado ao caso.
 
@@ -52,7 +54,7 @@ Os novos IDs e canais de triagem são exclusivos dessa profundidade. A disponibi
 
 ## Histórico incremental do caso
 
-`00_manifest/harvest-history.jsonl` é gravado por um único escritor. Cada linha tem sequência monotônica, ID da execução, UTC, fase, fonte, estado, motivo sanitizado, código aplicável, método, critério temporal, janela, contagem, duração medida, validação, limites e a lista de caminhos relativos, tamanhos e hashes SHA-256. Campos podem ficar vazios quando a etapa não fornece a informação. Os totais do terminal, do manifesto e do relatório HTML vêm desse histórico. O `collection.log` continua guardando os detalhes das fontes.
+`00_manifest/harvest-history.jsonl` é gravado por um único escritor. Cada linha tem sequência monotônica, ID da execução, UTC, fase, fonte, estado, motivo sanitizado, código aplicável, método, critério temporal, janela, contagem, duração medida, validação, limites e a lista de caminhos relativos, tamanhos e hashes SHA-256. Campos podem ficar vazios quando a etapa não fornece a informação. Os totais do terminal e do manifesto vêm desse histórico. O `collection.log` continua guardando os detalhes das fontes.
 
 | Estado | Significado no histórico |
 | --- | --- |
@@ -63,7 +65,7 @@ Os novos IDs e canais de triagem são exclusivos dessa profundidade. A disponibi
 | `Falhou` | A fonte ou etapa não pôde ser concluída. |
 | `Cancelado` | Cancelamento cooperativo registrado. |
 
-Cada linha é anexada e descarregada imediatamente. O cancelamento cooperativo fecha o pacote e permite conferir os hashes. Após uma queda abrupta, trate o caso como **não finalizado** e confira apenas as linhas completas e seus artefatos. Uma última linha sem terminador é descartada pelo leitor do LogHarvest e sinalizada em `Truncated`. Um JSON inválido anterior ou uma sequência irregular resultam em erro. O manifesto, o próprio histórico e o HTML são abrangidos pelo SHA-256 do fechamento. Não há assinatura ou encadeamento de linhas.
+Cada linha é anexada e descarregada imediatamente. O cancelamento cooperativo fecha o pacote e permite conferir os hashes. Após uma queda abrupta, trate o caso como **não finalizado** e confira apenas as linhas completas e seus artefatos. Uma última linha sem terminador é descartada pelo leitor do LogHarvest e sinalizada em `Truncated`. Um JSON inválido anterior ou uma sequência irregular resultam em erro. O manifesto, o próprio histórico e os indicadores em JSON são abrangidos pelo SHA-256 do fechamento. Não há assinatura ou encadeamento de linhas.
 
 ```powershell
 Import-Module ./src/Forensics/HarvestHistory.psm1
@@ -94,7 +96,7 @@ As visitas e os downloads podem incluir registros visíveis no WAL quando o SQLi
 
 ### Downloads e contexto do navegador
 
-No Windows, quando o SQLite retorna bloqueio, o coletor tenta ler uma cópia temporária da base com o WAL ou journal presente. A cópia só é consultada se os hashes dos arquivos coincidirem com os da origem antes e depois da transferência. O relatório registra o uso da cópia. Se a base continuar indisponível, os arquivos de exportação podem conter zero linhas com estado **Parcial** e o detalhe da cobertura. [SQLite — WAL](https://sqlite.org/wal.html)
+No Windows, quando o SQLite retorna bloqueio, o coletor tenta ler uma cópia temporária da base com o WAL ou journal presente. A cópia só é consultada se os hashes dos arquivos coincidirem com os da origem antes e depois da transferência. O histórico da coleta registra o uso da cópia. Se a base continuar indisponível, os arquivos de exportação podem conter zero linhas com estado **Parcial** e o detalhe da cobertura. [SQLite — WAL](https://sqlite.org/wal.html)
 
 - **Chromium, Chrome, Edge, Brave, Vivaldi, Opera e Opera GX**. Registra início, término disponível, URL inicial e final da cadeia de redirecionamentos, destino, estado nativo e tamanhos disponíveis. [Esquema de downloads do Chromium](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/history/core/browser/download_database.cc)
 - **Firefox**. Registra as visitas de download do Places. Usa as anotações de destino e metadados quando compatíveis com o registro mais recente da URL. Os campos ficam vazios para registros anteriores ou sem anotação atribuível. [Implementação do histórico de downloads do Firefox](https://raw.githubusercontent.com/mozilla/gecko-dev/master/toolkit/components/downloads/DownloadHistory.sys.mjs)

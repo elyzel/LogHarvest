@@ -126,6 +126,34 @@ function Get-ServiceSnapshotFromScm {
     if ($incomplete -gt 0) { Write-Warning "$incomplete serviço(s) sem configuração no Registro ou PID no instantâneo do SCM." }
 }
 
+function Get-LocalGroupSnapshot {
+    param([Parameter(Mandatory)][object]$Group)
+
+    $members = [Collections.Generic.List[object]]::new()
+    $status = 'Completa'
+    $failure = $null
+    try {
+        Get-LocalGroupMember -SID $Group.SID -ErrorAction Stop | ForEach-Object {
+            $members.Add([pscustomobject]@{
+                Name = [string]$_.Name
+                SID = [string]$_.SID
+                ObjectClass = [string]$_.ObjectClass
+                PrincipalSource = [string]$_.PrincipalSource
+            })
+        }
+    }
+    catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch {
+        $status = if ($members.Count) { 'Parcial' } else { 'Falhou' }
+        $failure = $_.Exception.Message
+        Write-Warning "Não foi possível concluir a leitura dos membros de $($Group.Name) ($($Group.SID)): $failure"
+    }
+    [pscustomobject]@{
+        Name = $Group.Name; SID = [string]$Group.SID; Domain = $Group.Domain
+        MembershipStatus = $status; MembershipError = $failure; Members = $members.ToArray()
+    }
+}
+
 function Get-WindowsForensicInventory {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Collector, [switch]$Quick)
@@ -191,11 +219,14 @@ function Get-WindowsForensicCollector {
     }
     @{
         Key = 'grupos-locais'; Profiles = @('Access')
-        Read = { Get-CimInstance Win32_Group -Filter 'LocalAccount = TRUE' -ErrorAction Stop | Select-Object Name,SID,Domain }
+        Read = {
+            Get-CimInstance Win32_Group -Filter 'LocalAccount = TRUE' -ErrorAction Stop |
+                ForEach-Object { Get-LocalGroupSnapshot -Group $_ }
+        }
         Fallback = @{ Method = 'Get-LocalGroup'; Read = {
             foreach ($group in Get-LocalGroup) {
                 $domain = if ($group.SID.Value -like 'S-1-5-32-*') { 'BUILTIN' } else { [Environment]::MachineName }
-                [pscustomobject]@{ Name = $group.Name; SID = $group.SID.Value; Domain = $domain }
+                Get-LocalGroupSnapshot -Group ([pscustomobject]@{ Name = $group.Name; SID = $group.SID.Value; Domain = $domain })
             }
         } }
     }

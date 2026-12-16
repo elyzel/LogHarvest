@@ -41,7 +41,7 @@ function Invoke-WindowsLogExport {
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][hashtable[]]$Sources,
         [Parameter(Mandatory)][psobject]$Range,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Directory,
-        [Parameter(Mandatory)][ValidateSet('csv','json','txt','html','evtx')][string]$Format,
+        [Parameter(Mandatory)][ValidateSet('csv','json','txt','evtx')][string]$Format,
         [string[]]$Level,
         [ValidateRange(0,2147483647)][int]$MaxEvents,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogPath,

@@ -134,7 +134,7 @@ function Export-LogEvent {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][object[]]$Events,
-        [Parameter(Mandatory)][ValidateSet('csv', 'json', 'txt', 'html', 'evtx')][string]$Format,
+        [Parameter(Mandatory)][ValidateSet('csv', 'json', 'txt', 'evtx')][string]$Format,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Directory,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogType,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$LogName,
@@ -206,24 +206,6 @@ function Export-LogEvent {
                         }
                         $writer.WriteLine()
                     }
-                }
-                'html' {
-                    $writer = [IO.StreamWriter]::new($tempPath, $false, $script:Utf8Bom)
-                    $writer.WriteLine('<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Eventos do Windows</title>')
-                    $writer.WriteLine('<style>body{font:15px system-ui;background:#f4f6f8;color:#17212b;margin:2rem}table{border-collapse:collapse;width:100%;background:white}th,td{border:1px solid #dbe2e9;padding:.55rem;text-align:left;vertical-align:top}th{background:#16324f;color:white}tr:nth-child(even){background:#eef4f8}td:last-child{white-space:pre-wrap;overflow-wrap:anywhere}</style>')
-                    $writer.WriteLine('<h1>Eventos do Windows</h1><table><thead><tr>')
-                    foreach ($column in $columns) { $writer.WriteLine("<th>$column</th>") }
-                    $writer.WriteLine('</tr></thead><tbody>')
-                    & $readRows | ForEach-Object {
-                        $row = $_
-                        $writer.Write('<tr>')
-                        foreach ($column in $columns) {
-                            $encoded = [System.Net.WebUtility]::HtmlEncode([string]$row.$column)
-                            $writer.Write("<td>$encoded</td>")
-                        }
-                        $writer.WriteLine('</tr>')
-                    }
-                    $writer.WriteLine('</tbody></table></html>')
                 }
             }
         }

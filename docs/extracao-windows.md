@@ -41,7 +41,7 @@ Após o resultado, o programa oferece abrir a pasta quando há arquivos e pergun
     -Format json -MaxEvents 100 -OutputPath '.\output\Aplicação' -NoMenu -Silent
 
 .\WinLogExtractor.ps1 -LogType System -Start ([datetime]'2026-01-10T08:00:00') `
-    -End ([datetime]'2026-01-10T12:00:00') -Format html -NoMenu
+    -End ([datetime]'2026-01-10T12:00:00') -Format txt -NoMenu
 
 .\WinLogExtractor.ps1 -LogType ServiceInstall -Period Last30Days -Format evtx -MaxEvents 25 -NoMenu
 ```
@@ -52,10 +52,10 @@ Após o resultado, o programa oferece abrir a pasta quando há arquivos e pergun
 | `-Period` | `LastHour`, `Last6Hours`, `Last24Hours`, `Today`, `Yesterday`, `Last7Days`, `Last30Days`, `Last90Days` ou `Custom`. |
 | `-Start`, `-End` | Datas locais do intervalo personalizado. Informe ambas com `-NoMenu`. A data final deve ser posterior ao início e não pode estar no futuro. |
 | `-Level` | Lista de níveis: `Critical`, `Error`, `Warning`, `Information`, `Verbose`. Se omitido, inclui todos os níveis. |
-| `-Format` | `csv`, `json`, `txt`, `html` ou `evtx`. O padrão com `-NoMenu` é CSV. EVTX gera um arquivo por fonte individual selecionada e fica indisponível com `All`. |
+| `-Format` | `csv`, `json`, `txt` ou `evtx`. O padrão com `-NoMenu` é CSV. EVTX gera um arquivo por fonte individual selecionada e fica indisponível com `All`. |
 | `-OutputPath` | Pasta local de destino. Caminhos relativos partem da pasta atual. |
 | `-MaxEvents` | Limite por fonte selecionada. Para `All`, é o limite total do arquivo agregado. Zero exporta todos os registros encontrados. |
-| `-Quick` | Exporta metadados em CSV, JSON, TXT ou HTML. Usa `LastHour` quando o período é omitido. |
+| `-Quick` | Exporta metadados em CSV, JSON ou TXT. Usa `LastHour` quando o período é omitido. |
 | `-ListLogs` | Lista as chaves, os canais e a indicação de privilégio do catálogo. |
 | `-NoMenu` | Executa sem perguntas. Exige `-LogType` e período, com a exceção do período padrão de `-Quick`. |
 | `-Ascii` | Usa molduras e indicadores de teclado em ASCII. |
@@ -73,7 +73,7 @@ Selecione os canais e o intervalo da investigação. Para obter uma amostra, def
 
 O arquivo segue o padrão `<LogType>_<yyyyMMdd-HHmm>_<hostname>.<ext>`. A extração rápida acrescenta `_metadados` ao nome. Se o arquivo já existir, um sufixo como `_02` preserva as exportações anteriores. Uma consulta vazia exibe uma mensagem e não cria arquivo de eventos.
 
-O CSV usa UTF-8 com BOM e ponto e vírgula, separador de lista de português do Brasil. Se o Excel usar outro separador, importe por **Dados > De Texto/CSV** e selecione UTF-8 e ponto e vírgula. TXT e HTML preservam as quebras de linha das mensagens. A exportação detalhada em texto usa datas em `dd/MM/yyyy HH:mm`. O EVTX mantém os registros nativos e pode ser aberto no Visualizador de Eventos ou lido com `Get-WinEvent -Path`.
+O CSV usa UTF-8 com BOM e ponto e vírgula, separador de lista de português do Brasil. Se o Excel usar outro separador, importe por **Dados > De Texto/CSV** e selecione UTF-8 e ponto e vírgula. TXT preserva as quebras de linha das mensagens. A exportação detalhada em texto usa datas em `dd/MM/yyyy HH:mm`. O EVTX mantém os registros nativos e pode ser aberto no Visualizador de Eventos ou lido com `Get-WinEvent -Path`.
 
 O diagnóstico interno é gravado em `output\WinLogExtractor.log` junto ao script, mesmo quando as exportações vão para outra pasta. A resolução de SID usa as contas locais. Quando um SID não é resolvido, o valor original é exportado. A opção `All` pula canais vazios, desabilitados ou inacessíveis e inclui o nome do canal em `LogName`.
 

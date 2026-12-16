@@ -43,7 +43,7 @@ function Add-HarvestRecord {
             $relative -match '(^|[/\\])[.]{1,2}([/\\]|$)') {
             throw "Invalid evidence path: $relative"
         }
-        $file = Get-Item -LiteralPath (Join-Path $History.Root $relative) -ErrorAction Stop
+        $file = Get-Item -LiteralPath (Join-Path $History.Root $relative) -Force -ErrorAction Stop
         if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Evidence is not a regular file: $relative"
         }

@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $collectorModule = Import-Module (Join-Path $PSScriptRoot '../src/Forensics/Collection.psm1') -PassThru -Force
@@ -65,7 +65,29 @@ Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
         }
     }
     function script:Close-LogHarvestProgress { param($Session) }
-    function script:Export-ForensicFileArtifacts { param($Platform,$Profile,$Range,$Directory); @{Files=@();Steps=@()} }
+    function script:Export-ForensicFileArtifacts {
+        param($Platform,$Profile,$Range,$Directory)
+        $relative = 'startup-files/000002.ini'
+        $path = Join-Path $Directory $relative
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+        [IO.File]::WriteAllText($path, 'fixture')
+        [IO.File]::SetAttributes($path, [IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System)
+        @{
+            Files = @([pscustomobject]@{ Source = 'startup-files'; File = $relative })
+            Steps = @(
+                @{ Source = 'srum'; Status = 'Atenção'; Detail = 'Arquivo em uso.' }
+                @{ Source = 'startup-files'; Status = 'Concluído'; Detail = '1 arquivo.' }
+            )
+        }
+    }
+    function script:Get-ForensicBrowserHistory {
+        param($Platform,$Range,$MaxEvents)
+        @{ Visits = @(); Downloads = @(); Context = @(); Steps = @() }
+    }
+    function script:Get-ForensicCredentialStorage {
+        [CmdletBinding()]param($Platform)
+        @{ PresentIndicators = 1; Stores = @(); WindowsPolicies = @() }
+    }
     function script:Get-WindowsLogCoverage {
         param($Channels,$RequestedStart)
         foreach ($channel in $Channels) { [pscustomobject]@{Channel=$channel;Error=$null} }
@@ -80,9 +102,10 @@ try {
         Platform = 'Windows'; Profile = 'Persistence'; CaseId = 'TEST'; Examiner = 'Fixture'; Directory = $root
         Range = [pscustomobject]@{ Start = (Get-Date).AddHours(-1); End = Get-Date }; Silent = $true
     }
-    $settings.Silent = $false
-    $full = Invoke-ForensicCollection @settings -TerminalProgress
-    $settings.Silent = $true
+    $fullSettings = $settings.Clone()
+    $fullSettings.Profile = 'Full'
+    $fullSettings.Silent = $false
+    $full = Invoke-ForensicCollection @fullSettings -TerminalProgress
     $fullCalls = (& $collectorModule { $script:Calls -join '|' })
     if ($full.EventCount -ne 2 -or $fullCalls -notlike '*inventory softwares False*' -or $fullCalls -like '*PowerShellClassic*') {
         throw "Legacy Full plan changed: $fullCalls"
@@ -90,6 +113,17 @@ try {
     $progressCalls = & $collectorModule { $script:ProgressCalls.ToArray() }
     foreach ($expected in 'Eventos / System|Reading|0|','Eventos / System|Reading|1|','Brutos / System|Validating|0|1','Brutos / System|Validating|1|1') {
         if ($expected -notin $progressCalls) { throw "Full terminal progress missing: $expected" }
+    }
+    foreach ($relative in '02_events/browser-history.csv','02_events/browser-downloads.csv','01_volatile/credential-storage.json') {
+        if (-not [IO.File]::Exists((Join-Path $full.Path $relative))) { throw "Full acquisition skipped $relative." }
+    }
+    $relative = '03_raw/artifacts/startup-files/000002.ini'
+    $hash = (Get-FileHash -LiteralPath (Join-Path $full.Path $relative)).Hash.ToLowerInvariant()
+    $history = (Read-HarvestHistory (Join-Path $full.Path '00_manifest/harvest-history.jsonl')).Records
+    $artifact = @($history | Where-Object sourceKey -eq 'startup-files')
+    if ($full.Status -ne 'Parcial' -or $artifact.Count -ne 1 -or $artifact[0].outputFiles[0].sha256 -ne $hash -or
+        "$hash  $relative" -notin (Get-Content -LiteralPath $full.HashFile)) {
+        throw "The hidden artifact was not verified in both the history and the case checksums. Matching history records: $($artifact.Count)."
     }
 
     & $collectorModule { $script:Calls.Clear() }

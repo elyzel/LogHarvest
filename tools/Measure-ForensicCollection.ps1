@@ -93,7 +93,7 @@ try {
     [pscustomobject]@{
         PowerShell = $PSVersionTable.PSVersion.ToString(); Depth = $Depth; Channel = 'System'
         StartUtc = $Start.ToUniversalTime().ToString('o'); EndUtc = $End.ToUniversalTime().ToString('o')
-        Limit = $MaxEvents; Formats = 'EVTX/CSV/JSON/HTML'
+        Limit = $MaxEvents; Formats = 'EVTX/CSV/JSON'
         CollectionSha256 = (Get-FileHash -LiteralPath $source).Hash
         SelectionSha256 = [Convert]::ToBase64String([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($samples[0].Selection)))
         Samples = @($samples | Select-Object DurationMs,FirstEvtxMs,Events,EvtxBytes,PeakProcessBytes,LedgerMs)

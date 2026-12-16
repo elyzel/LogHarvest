@@ -40,7 +40,7 @@ A extração percorre as fontes e publica um arquivo por fonte com resultado. `A
 | --- | --- | --- |
 | Consulta Windows | Leitura sequencial, formatação de mensagens e resolução de SIDs no modo detalhado. | Tempo de enumeração, consulta e normalização, contagem e avisos por canal, comparação com `-Quick`. |
 | Ordenação | Seleção repetida do limite global e ordenação final por data e RecordId. | Tempo e pico de memória com limite zero e positivo. Comparar as chaves de ordenação em empates entre canais. |
-| Exportação | CSV/TXT/HTML escrevem linhas depois da consulta. JSON materializa o conjunto serializado. | Tempo, bytes, pico de memória e equivalência de registros por formato. |
+| Exportação | CSV/TXT escrevem linhas depois da consulta. JSON materializa o conjunto serializado. | Tempo, bytes, pico de memória e equivalência de registros por formato. |
 | EVTX | Segunda leitura da origem com `wevtutil`, seguida de releitura do arquivo para validar IDs. | Medir exportação e validação separadamente com uma fonte estável e uma fonte sujeita a rotação. |
 | Pacote forense | Mantém eventos normalizados em memória, copia arquivos e calcula os hashes depois da gravação. | Tempo por coletor, bytes brutos e normalizados, pico de memória, tempo de manifesto e hashes. |
 

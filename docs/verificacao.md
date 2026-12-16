@@ -55,7 +55,7 @@ Na coleta forense e na extração de eventos do Windows, confira a lista agrupad
 
 ### Histórico de navegação
 
-Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt` e o link no relatório HTML. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)
+Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt`. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)
 
 No Windows, execute `./tools/Test-BrowserSqliteFallback.ps1` nos dois PowerShells. O teste usa `sqlite3` para preparar uma base sintética e gerar a referência. Em seguida, remove o executável do `PATH` da sessão de teste, compara a saída de Chrome e Edge e verifica se o hash da base foi preservado. O teste também mantém um bloqueio exclusivo com um valor confirmado no WAL e verifica sua recuperação pelos dois leitores.
 

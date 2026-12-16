@@ -13,7 +13,7 @@ Fim do intervalo personalizado, em horário local.
 .PARAMETER Level
 Níveis Critical, Error, Warning, Information e Verbose.
 .PARAMETER Format
-Formato csv, json, txt, html ou evtx.
+Formato csv, json, txt ou evtx.
 .PARAMETER OutputPath
 Pasta local de saída. O padrão é output ao lado do script.
 .PARAMETER MaxEvents
@@ -41,7 +41,7 @@ param(
     [datetime]$Start,
     [datetime]$End,
     [ValidateSet('Critical', 'Error', 'Warning', 'Information', 'Verbose')][string[]]$Level,
-    [ValidateSet('csv', 'json', 'txt', 'html', 'evtx')][string]$Format,
+    [ValidateSet('csv', 'json', 'txt', 'evtx')][string]$Format,
     [ValidateNotNullOrEmpty()][string]$OutputPath,
     [ValidateRange(0, 2147483647)][int]$MaxEvents,
     [switch]$Quick,
@@ -212,7 +212,7 @@ try {
                         }
                         'Format' {
                             $allChannels = @(foreach ($key in $chosenLogTypes) { $catalog.ByKey[$key].LogName }) -contains '*'
-                            $options = @(foreach ($name in 'csv', 'json', 'txt', 'html', 'evtx') {
+                            $options = @(foreach ($name in 'csv', 'json', 'txt', 'evtx') {
                                 $available = $name -ne 'evtx' -or -not $allChannels
                                 $detail = if (-not $available) { 'disponível para fontes individuais' } else { '' }
                                 @{ Label = $name.ToUpperInvariant(); Value = $name; Available = $available; Detail = $detail }

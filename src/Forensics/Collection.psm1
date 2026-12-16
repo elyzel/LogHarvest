@@ -162,7 +162,6 @@ function Invoke-ForensicCollection {
     $history = New-HarvestHistory -Root $root
     $harvestRecords = @()
     $indicators = @()
-    $triageSignals = @()
     if ([string]::IsNullOrWhiteSpace($CaseName)) { $CaseName = $CaseId }
     $metadata = [ordered]@{
         CaseId = $CaseId; CaseName = $CaseName; Examiner = $Examiner; Notes = $Notes; Platform = $Platform; Profile = $Profile
@@ -723,20 +722,20 @@ function Invoke-ForensicCollection {
                 $metadata.HarvestDurationMsByPhase[$group.Name] = ($group.Group | Measure-Object durationMs -Sum).Sum
             }
             try {
-                Write-CaseReport -Path (Join-Path $report 'report.html') -Metadata $metadata -Indicators $indicators -HarvestRecords $harvestRecords -TriageSignals $triageSignals
-                Add-CaseStep $metadata $log 'Relatório' 'Relatório HTML' 'Concluído' -Files '04_report/report.html'
+                Write-CaseJson -Path (Join-Path $report 'indicators.json') -Value $indicators
+                Add-CaseStep $metadata $log 'Relatório' 'Indicadores' 'Concluído' -Files '04_report/indicators.json'
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch {
                 if (-not $failure) { $failure = $_ }
                 $metadata.Status = 'Falhou'
-                Add-CaseStep $metadata $log 'Relatório' 'Relatório HTML' 'Falhou' $_.Exception.Message
+                Add-CaseStep $metadata $log 'Relatório' 'Indicadores' 'Falhou' $_.Exception.Message
             }
             $finalStatus = if ($metadata.Status -eq 'Parcial') { 'Atenção' } else { $metadata.Status }
             Add-CaseStep $metadata $log 'Pacote' 'Resultado' $finalStatus $metadata.Status
             Write-CaseJson -Path $casePath -Value $metadata
             $rootPath = [IO.Path]::GetFullPath($root)
-            $hashes = foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -File | Sort-Object FullName)) {
+            $hashes = foreach ($file in (Get-ChildItem -LiteralPath $root -Recurse -File -Force | Sort-Object FullName)) {
                 $relative = $file.FullName.Substring($rootPath.Length + 1).Replace('\','/')
                 $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
                 "$hash  $relative"

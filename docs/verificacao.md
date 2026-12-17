@@ -1,5 +1,18 @@
 # Verificação local
 
+## Suíte do Windows
+
+```powershell
+.\tools\Test-LogHarvest.ps1
+.\tools\Test-LogHarvest.ps1 -BothPowerShells -Native -ReportPath .\output\teste-logharvest.json
+```
+
+A suíte usa dados sintéticos para conferir autenticações aceitas e negadas, processos, tarefas e persistência, PowerShell, visitas e downloads de Chrome e Edge, inventário de discos, histórico USB e auditoria de reconhecimento de discos. Também valida Full e Triage, consultas vazias e acesso negado, cancelamento, criação de contas, Activity Cache, publicação de artefatos e hashes. As contas, tarefas, registros de auditoria e perfis de navegador reais ficam fora dos testes controlados.
+
+`-BothPowerShells` executa as edições 5.1 e 7 disponíveis. `-Native` acrescenta leitura do log System da máquina e validação das exportações TXT e EVTX em um diretório temporário, com o intervalo padrão dos últimos sete dias. Use `-SystemStart` e `-SystemEnd` para selecionar uma janela com pelo menos três eventos do System. O código de saída é 1 se um teste falhar ou se nenhum PowerShell executar a suíte.
+
+O teste de navegador monta uma base sintética com o SQLite nativo do Windows se `sqlite3.exe` estiver ausente. Quando o executável está disponível, a suíte também compara a saída dos leitores e verifica a recuperação com WAL bloqueado. O relatório JSON é opcional e guarda a situação e a duração de cada teste.
+
 ## Extração no Windows
 
 1. **Menu ponta a ponta** — Execute `.\WinLogExtractor.ps1`, pressione Enter, escolha Extração Específica e marque Sistema e Aplicação. Na tela de período, use **B** e confira que os canais continuam marcados. Escolha Últimas 24 horas e CSV, confirme e confira a quantidade de eventos e o destino. Na pergunta de retorno ao menu, use **B** para rever a pergunta sobre abrir a pasta. Responda **S** para voltar ao menu e, no menu de modos, digite `S` para sair.
@@ -57,7 +70,7 @@ Na coleta forense e na extração de eventos do Windows, confira a lista agrupad
 
 Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt`. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)
 
-No Windows, execute `./tools/Test-BrowserSqliteFallback.ps1` nos dois PowerShells. O teste usa `sqlite3` para preparar uma base sintética e gerar a referência. Em seguida, remove o executável do `PATH` da sessão de teste, compara a saída de Chrome e Edge e verifica se o hash da base foi preservado. O teste também mantém um bloqueio exclusivo com um valor confirmado no WAL e verifica sua recuperação pelos dois leitores.
+No Windows, execute `./tools/Test-BrowserSqliteFallback.ps1` nos dois PowerShells. O teste prepara uma base sintética, lê as visitas e os downloads de Chrome e Edge sem `sqlite3` no `PATH` e verifica o hash da base. Quando encontra o executável, também compara a saída dos dois leitores e verifica a recuperação de um valor confirmado no WAL sob bloqueio exclusivo.
 
 Execute `./tools/Test-ActivityCacheSnapshot.ps1` para conferir que uma base estável e seus arquivos auxiliares são preservados juntos, e que um conjunto incompleto ou instável não é publicado.
 

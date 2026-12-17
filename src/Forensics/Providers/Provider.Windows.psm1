@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot '../../Windows/EventQuery.psm1')
 Import-Module (Join-Path $PSScriptRoot '../../Windows/EventExport.psm1')
 Import-Module (Join-Path $PSScriptRoot 'WindowsInventory.psm1')
+Import-Module (Join-Path $PSScriptRoot 'WindowsStorage.psm1')
 Import-Module (Join-Path $PSScriptRoot '../UserProfiles.psm1')
 
 function Get-TcpSnapshotFromNetstat {
@@ -157,11 +158,12 @@ function Get-LocalGroupSnapshot {
 
 function Get-WindowsForensicInventory {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$Collector, [switch]$Quick)
+    param([Parameter(Mandatory)][hashtable]$Collector, [switch]$Quick, [psobject]$Range, [int]$MaxEvents)
 
     $ErrorActionPreference = 'Stop'
     try {
         $read = if ($Quick -and $Collector.ContainsKey('ReadQuick')) { $Collector.ReadQuick } else { $Collector.Read }
+        if ($Collector.ContainsKey('UseRange')) { return @{ Data = @(& $read $Range $MaxEvents) } }
         return @{ Data = @(& $read) }
     }
     catch [Microsoft.Management.Infrastructure.CimException] {
@@ -262,7 +264,12 @@ function Get-WindowsForensicCollector {
     }
     @{ Key = 'armazenamento'; Profiles = @(); Read = {
         [IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -ne [IO.DriveType]::Network } |
-            Select-Object Name,DriveFormat,TotalSize,AvailableFreeSpace,DriveType
+            Select-Object Name,DriveFormat,TotalSize,AvailableFreeSpace,DriveType,@{ Name = 'IsRemovable'; Expression = { $_.DriveType -eq [IO.DriveType]::Removable } }
+    } }
+    @{ Key = 'discos-presentes'; Profiles = @(); Read = { Get-WindowsStorageDisk } }
+    @{ Key = 'historico-armazenamento'; Profiles = @(); UseRange = $true; Read = {
+        param($Range,$MaxEvents)
+        Get-WindowsStorageHistory -Range $Range -MaxEvents $MaxEvents
     } }
     @{ Key = 'softwares'; Profiles = @('Persistence'); Read = {
         $roots = @(

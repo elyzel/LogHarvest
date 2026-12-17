@@ -5,8 +5,41 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'This test exercises the Windows SQLite library.'
 }
 
-# The executable builds the synthetic fixture and provides a comparison result.
-$sqlite = (Get-Command sqlite3 -CommandType Application | Select-Object -First 1).Source
+# The optional CLI also supplies an independent baseline and the WAL writer.
+$command = Get-Command sqlite3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$sqlite = if ($command) { $command.Source }
+if (-not $sqlite -and -not ('LogHarvestTestSqlite' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+public static class LogHarvestTestSqlite
+{
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_open_v2(byte[] path, out IntPtr db, int flags, IntPtr vfs);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr cb, IntPtr data, IntPtr error);
+    [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int sqlite3_close(IntPtr db);
+
+    public static void CreateFixture(string path, string sql)
+    {
+        IntPtr db;
+        int rc = sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out db, 6, IntPtr.Zero);
+        try
+        {
+            if (rc == 0)
+                rc = sqlite3_exec(db, Encoding.UTF8.GetBytes(sql + "\0"), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (rc != 0)
+                throw new InvalidOperationException("Synthetic SQLite fixture failed: " + rc);
+        }
+        finally { if (db != IntPtr.Zero) sqlite3_close(db); }
+    }
+}
+'@
+}
 $module = Import-Module (Join-Path $PSScriptRoot '../src/Forensics/BrowserHistory.psm1') -Force -PassThru
 $temporary = [IO.Path]::GetTempPath()
 $directory = Join-Path $temporary ("logharvest-test-$([char]0x00E7)-" + [guid]::NewGuid().ToString('N'))
@@ -30,8 +63,11 @@ INSERT INTO downloads_url_chains VALUES(20, 0, 'https://example.test/start'), (2
 CREATE TABLE keyword_search_terms(url_id INTEGER, term TEXT);
 INSERT INTO keyword_search_terms VALUES(1, 'test');
 "@
-    $fixture | & $sqlite -batch -bail ([uri]$database).AbsoluteUri
-    if ($LASTEXITCODE) { throw 'Could not create the synthetic database.' }
+    if ($sqlite) {
+        $fixture | & $sqlite -batch -bail ([uri]$database).AbsoluteUri
+        if ($LASTEXITCODE) { throw 'Could not create the synthetic database.' }
+    }
+    else { [LogHarvestTestSqlite]::CreateFixture($database, $fixture) }
     $before = (Get-FileHash -LiteralPath $database).Hash
 
     & $module {
@@ -46,26 +82,33 @@ INSERT INTO keyword_search_terms VALUES(1, 'test');
             }
         }
     } $database
-    $expected = Get-ForensicBrowserHistory -Platform Windows -Range $range -MaxEvents 1
-    if ($expected.Visits.Count -ne 2 -or $expected.Downloads.Count -ne 2 -or $expected.Context.Count -ne 2) {
-        throw "The SQLite CLI baseline did not produce the expected rows: $($expected.Steps | ConvertTo-Json -Compress)"
-    }
+    $expected = if ($sqlite) { Get-ForensicBrowserHistory -Platform Windows -Range $range -MaxEvents 1 }
 
     $env:PATH = [Environment]::SystemDirectory
     if (Get-Command sqlite3 -CommandType Application -ErrorAction SilentlyContinue) { throw 'sqlite3 is still on PATH.' }
     $actual = Get-ForensicBrowserHistory -Platform Windows -Range $range -MaxEvents 1
-    foreach ($property in 'Visits', 'Downloads', 'Context') {
-        $expectedRows = ConvertTo-Json -InputObject $expected.$property -Depth 6 -Compress
-        $actualRows = ConvertTo-Json -InputObject $actual.$property -Depth 6 -Compress
-        if ($actualRows -cne $expectedRows) {
-            throw "$property differs from the SQLite CLI: $($actual.Steps | ConvertTo-Json -Compress)"
+    if ($expected) {
+        foreach ($property in 'Visits', 'Downloads', 'Context') {
+            $expectedRows = ConvertTo-Json -InputObject $expected.$property -Depth 6 -Compress
+            $actualRows = ConvertTo-Json -InputObject $actual.$property -Depth 6 -Compress
+            if ($actualRows -cne $expectedRows) {
+                throw "$property differs from the SQLite CLI: $($actual.Steps | ConvertTo-Json -Compress)"
+            }
         }
+    }
+    if ($actual.Visits.Count -ne 2 -or $actual.Downloads.Count -ne 2 -or $actual.Context.Count -ne 2 -or
+        ($actual.Downloads.DownloadId -join ',') -ne '20,20' -or $actual.Downloads[0].FinalUrl -ne 'https://example.test/end') {
+        throw "Missing browser evidence: $($actual.Steps | ConvertTo-Json -Compress)"
     }
     if (($actual.Visits.VisitId -join ',') -ne '12,12' -or $actual.Visits[0].Title -cne "Title $([char]231)$([char]28450)") {
         throw 'The visit limit, period or Unicode text was not preserved.'
     }
     if ((Get-FileHash -LiteralPath $database).Hash -ne $before) { throw 'The browser database was modified.' }
     "OK Chrome and Edge without sqlite3 on PATH, PowerShell $($PSVersionTable.PSVersion)"
+    if (-not $sqlite) {
+        'SKIP SQLite CLI comparison and exclusive WAL scenario: sqlite3.exe was not found on PATH.'
+        return
+    }
 
     # Keep a committed value in WAL and hold SQLite's exclusive lock.
     $env:PATH = $originalPath

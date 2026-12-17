@@ -247,6 +247,10 @@ function Invoke-ForensicCollection {
             try {
                 if ($Platform -eq 'Windows') {
                     $inventoryArgs = @{ Collector = $collector }
+                    if ($collector.ContainsKey('UseRange')) {
+                        $inventoryArgs.Range = $Range
+                        $inventoryArgs.MaxEvents = $MaxEvents
+                    }
                     if ($triage) { $inventoryArgs.Quick = $true }
                     $snapshot = Get-WindowsForensicInventory @inventoryArgs -WarningAction SilentlyContinue -WarningVariable warnings
                 }

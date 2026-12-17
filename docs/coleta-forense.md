@@ -126,6 +126,14 @@ Nos perfis **Completo** e **Acesso e autenticação**, `02_events/password-chang
 
 É um indício para investigar credenciais desatualizadas em serviços, tarefas e clientes de rede. Um logon de rede também pode partir de uma ação manual. A cobertura depende da auditoria, do acesso ao canal Segurança, do intervalo e do limite de eventos por fonte. Para contas de domínio, o registro da troca pode estar no controlador de domínio. Para logins de sites e aplicações, a evidência pode estar nos logs do serviço autenticador ou provedor de identidade.
 
+## Unidades de armazenamento no Windows
+
+Na Análise Forense, `01_volatile/armazenamento.json` registra os volumes locais montados e identifica volumes removíveis. `01_volatile/discos-presentes.json` registra os discos físicos visíveis, com identificação, barramento, tamanho e número de série quando disponíveis.
+
+`01_volatile/historico-armazenamento.json` reúne a primeira instalação, a última chegada e a última remoção que o Windows mantém nas propriedades PnP dos discos USB e SD/MMC identificados. As entradas conhecidas pelo Registro USBSTOR podem aparecer sem data. No intervalo do caso, a coleta também consulta o evento Segurança 6416 para discos reconhecidos, quando a auditoria e o acesso ao canal permitem. Esses registros têm fonte, horário e ID do registro quando disponíveis. As propriedades PnP representam marcos mantidos pelo Windows, com cobertura sujeita ao dispositivo e independente da janela de eventos.
+
+No NexusLog, o relatório apresenta os tipos **Unidades presentes** e **Histórico de armazenamento** na seção **Inventário**.
+
 ## Cobertura dos artefatos complementares
 
 O Windows Activity Cache é preservado em uma pasta por base, com os nomes originais de `ActivitiesCache.db` e dos arquivos auxiliares disponíveis. Se algum membro mudar durante a verificação, a ferramenta tenta copiar o conjunto uma segunda vez. Se o conjunto continuar instável, registra a limitação e segue com as demais fontes.

@@ -4,7 +4,7 @@ O LogHarvest exporta eventos locais do Windows e reúne evidências forenses no 
 
 ## Início rápido no Windows
 
-Abra `Iniciar.bat` e escolha **Extração Rápida** para exportar os metadados da última hora em CSV. Escolha **Extração Específica** para incluir as mensagens, selecionar outro intervalo ou gerar um EVTX. O destino padrão é a pasta `output`.
+Abra `Iniciar-Windows.bat` e escolha **Extração Rápida** para exportar os metadados da última hora em CSV. Escolha **Extração Específica** para incluir as mensagens, selecionar outro intervalo ou gerar um EVTX. O destino padrão é a pasta `output`. O atalho `Iniciar.bat` também abre o inicializador do Windows.
 
 Para automatizar, execute os comandos na pasta do projeto em Windows PowerShell 5.1 ou PowerShell 7.
 
@@ -14,18 +14,22 @@ Para automatizar, execute os comandos na pasta do projeto em Windows PowerShell 
 .\WinLogExtractor.ps1 -LogType System -Period Last24Hours -Level Error,Warning -MaxEvents 100 -NoMenu
 ```
 
-## Análise forense
+## Início rápido no Ubuntu
 
-No Windows, abra `Iniciar.bat` e escolha **Análise Forense**. No Ubuntu, use PowerShell 7.
+No terminal do Ubuntu, entre na pasta do projeto e execute:
 
 ```bash
-pwsh -NoProfile -File ./LogHarvest.ps1
+bash ./Iniciar-Ubuntu.sh
 ```
 
-A análise forense usa `-Depth Full` por padrão. Para priorizar inventários voláteis e eventos de alto valor, escolha **Triagem Forense** no menu Windows ou execute:
+O inicializador abre o menu da **Análise Forense**. Se aparecer `PowerShell 7 (pwsh) nao encontrado`, instale o PowerShell 7 no próprio Ubuntu e confira com `pwsh --version`. [Instalação do PowerShell no Ubuntu](https://learn.microsoft.com/powershell/scripting/install/install-ubuntu)
 
-```powershell
-pwsh -NoProfile -File ./LogHarvest.ps1 -Depth Triage -Profile Full -CaseId INC-001 -Examiner Ana -Period Last6Hours -NoMenu
+## Análise forense
+
+No Windows, escolha **Análise Forense** em `Iniciar-Windows.bat`. No Ubuntu, use `bash ./Iniciar-Ubuntu.sh`. A análise usa `-Depth Full` por padrão. Para priorizar inventários voláteis e eventos de alto valor, escolha **Triagem Forense** no Windows. No Ubuntu, execute:
+
+```bash
+bash ./Iniciar-Ubuntu.sh -Depth Triage -Profile Full -CaseId INC-001 -Examiner Ana -Period Last6Hours -NoMenu
 ```
 
 ## Documentação

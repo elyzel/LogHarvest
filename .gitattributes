@@ -1,0 +1,2 @@
+# Keep shell launchers readable by Linux after a Windows checkout.
+/Iniciar-Ubuntu.sh text eol=lf

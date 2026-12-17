@@ -1,6 +1,6 @@
 # Análise forense
 
-No Windows, abra `Iniciar.bat` e pressione Enter e selecione **Análise Forense** no menu de modos. No Ubuntu, abra um terminal na pasta do projeto com PowerShell 7 instalado e execute `pwsh -NoProfile -File ./LogHarvest.ps1`. A coleta ocorre no computador onde o processo é executado.
+No Windows, abra `Iniciar-Windows.bat` e selecione **Análise Forense** no menu de modos. No Ubuntu, abra um terminal na pasta do projeto com PowerShell 7 instalado e execute `bash ./Iniciar-Ubuntu.sh`. A coleta ocorre no ambiente em que o processo é executado.
 
 Escolha o perfil, informe um nome como **Caso 123**, o examinador, o período e o caminho completo de exportação. Pressione Enter no destino para usar `output`. O manifesto e o relatório mantêm o nome original, e o nome da pasta usa uma versão adequada ao sistema de arquivos. **Completo** combina os perfis. **Acesso e autenticação** prioriza sessões, contas e logs de acesso. **Persistência e execução** prioriza processos, serviços, tarefas, registros de execução e mecanismos de inicialização. Se o sistema restringir alguma fonte, o manifesto registra a coleta como parcial e indica o que faltou.
 
@@ -11,7 +11,7 @@ Use **[B] Voltar** nos campos, nas escolhas e na confirmação. Em um console in
 ```
 
 ```bash
-pwsh -NoProfile -File ./LogHarvest.ps1 -Platform Ubuntu -Mode Forensic -Profile Persistence -CaseId INC-002 -Examiner Ana -Period Last7Days -OutputPath ./output -NoMenu
+bash ./Iniciar-Ubuntu.sh -Profile Persistence -CaseId INC-002 -Examiner Ana -Period Last7Days -OutputPath ./output -NoMenu
 ```
 
 No Windows, os três perfis incluem fontes do canal Segurança. Use um terminal elevado quando o canal estiver restrito. No Ubuntu, as permissões de leitura de `journalctl`, `/var/log`, crontabs e `lastb` variam. Rode com uma conta autorizada a ler as evidências. `-MaxEvents` limita os eventos normalizados **por fonte**, os EVTX correspondentes e as visitas **por perfil de navegador**. O journal bruto usa o período inteiro e as rotinas do Ubuntu preservam arquivos de texto e rotações inteiros, que podem conter registros fora do período. O inventário do sistema retrata o momento da coleta.

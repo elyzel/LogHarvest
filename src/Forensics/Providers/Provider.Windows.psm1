@@ -84,7 +84,7 @@ function Get-SystemSnapshotFromRegistry {
 
     [pscustomobject]@{
         Caption = $caption; Version = '{0}.{1}.{2}' -f $version.CurrentMajorVersionNumber, $version.CurrentMinorVersionNumber, $build
-        BuildNumber = [string]$build; OSArchitecture = $architecture; LastBootUpTime = $bootTime
+        BuildNumber = [string]$build; OSArchitecture = $architecture; LastBootUpTime = $bootTime; Volume = $env:SystemDrive
     }
 }
 
@@ -259,7 +259,10 @@ function Get-WindowsForensicCollector {
     } }
     @{
         Key = 'sistema'; Profiles = @()
-        Read = { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop | Select-Object Caption,Version,BuildNumber,OSArchitecture,LastBootUpTime }
+        Read = {
+            Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
+                Select-Object Caption,Version,BuildNumber,OSArchitecture,LastBootUpTime,@{ Name = 'Volume'; Expression = { $_.SystemDrive } }
+        }
         Fallback = @{ Method = 'Registro e evento de inicialização'; Read = { Get-SystemSnapshotFromRegistry } }
     }
     @{ Key = 'armazenamento'; Profiles = @(); Read = {
@@ -267,6 +270,8 @@ function Get-WindowsForensicCollector {
             Select-Object Name,DriveFormat,TotalSize,AvailableFreeSpace,DriveType,@{ Name = 'IsRemovable'; Expression = { $_.DriveType -eq [IO.DriveType]::Removable } }
     } }
     @{ Key = 'discos-presentes'; Profiles = @(); Read = { Get-WindowsStorageDisk } }
+    @{ Key = 'particoes'; Profiles = @(); Read = { Get-WindowsStoragePartition } }
+    @{ Key = 'instalacoes-so'; Profiles = @(); Read = { Get-WindowsOtherOperatingSystem } }
     @{ Key = 'historico-armazenamento'; Profiles = @(); UseRange = $true; Read = {
         param($Range,$MaxEvents)
         Get-WindowsStorageHistory -Range $Range -MaxEvents $MaxEvents

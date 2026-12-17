@@ -27,6 +27,78 @@ function Get-WindowsStorageDisk {
     }
 }
 
+function Get-WindowsStoragePartition {
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        $partitions = @(Get-Partition -ErrorAction Stop)
+        foreach ($partition in $partitions) {
+            $letter = if ([string]$partition.DriveLetter -match '^[A-Z]$') { [string]$partition.DriveLetter }
+            [pscustomobject]@{
+                Name = "Disco $($partition.DiskNumber) / Partição $($partition.PartitionNumber)"
+                DiskNumber = $partition.DiskNumber; PartitionNumber = $partition.PartitionNumber
+                DriveLetter = $letter
+                AccessPaths = @($partition.AccessPaths | Where-Object { $_ })
+                PartitionType = [string]$partition.Type; GptType = $partition.GptType; MbrType = $partition.MbrType
+                SizeBytes = $partition.Size; OffsetBytes = $partition.Offset
+                IsBoot = $partition.IsBoot; IsSystem = $partition.IsSystem; IsHidden = $partition.IsHidden
+                Source = 'Get-Partition'
+            }
+        }
+    }
+    catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch {
+        foreach ($partition in Get-CimInstance Win32_DiskPartition -ErrorAction Stop) {
+            [pscustomobject]@{
+                Name = $partition.DeviceID; DiskNumber = $partition.DiskIndex; PartitionIndex = $partition.Index
+                PartitionType = $partition.Type; SizeBytes = $partition.Size; OffsetBytes = $partition.StartingOffset
+                Source = 'Win32_DiskPartition'
+            }
+        }
+    }
+}
+
+function Find-WindowsMountedOperatingSystem {
+    param([string]$Root)
+
+    $systemHive = Join-Path $Root 'Windows/System32/config/SYSTEM'
+    $kernel = Join-Path $Root 'Windows/System32/ntoskrnl.exe'
+    if ([IO.File]::Exists($systemHive) -and [IO.File]::Exists($kernel)) {
+        [pscustomobject]@{
+            Name = 'Windows'; State = 'Detected'; Family = 'Windows'; Volume = $Root
+            Version = [Diagnostics.FileVersionInfo]::GetVersionInfo($kernel).ProductVersion
+            Source = 'Windows/System32/config/SYSTEM + ntoskrnl.exe'
+        }
+        return
+    }
+    foreach ($relative in 'etc/os-release','usr/lib/os-release') {
+        $file = [IO.FileInfo]::new((Join-Path $Root $relative))
+        if (-not $file.Exists -or $file.Length -gt 64KB -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $fields = @{}
+        foreach ($line in [IO.File]::ReadLines($file.FullName)) {
+            if ($line -match '^(PRETTY_NAME|ID|VERSION_ID)=(.*)$') {
+                $fields[$Matches[1]] = $Matches[2].Trim().Trim([char]34,[char]39)
+            }
+        }
+        if (-not $fields['ID'] -and -not $fields['PRETTY_NAME']) { continue }
+        $name = if ($fields['PRETTY_NAME']) { $fields['PRETTY_NAME'] } else { $fields['ID'] }
+        [pscustomobject]@{
+            Name = $name
+            State = 'Detected'; Family = 'Linux'; Volume = $Root; Version = $fields['VERSION_ID']; Source = $relative
+        }
+        return
+    }
+}
+
+function Get-WindowsOtherOperatingSystem {
+    foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+        if ($drive.DriveType -notin [IO.DriveType]::Fixed,[IO.DriveType]::Removable -or
+            -not $drive.IsReady -or $drive.Name.TrimEnd('\') -eq $env:SystemDrive) { continue }
+        try { Find-WindowsMountedOperatingSystem -Root $drive.Name }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { Write-Warning "Inventário de sistemas operacionais limitado em '$($drive.Name)'. $($_.Exception.Message)" }
+    }
+}
+
 function Get-ExternalStorageBus {
     param([string]$InstanceId)
 
@@ -148,4 +220,4 @@ function Get-WindowsStorageHistory {
     Get-WindowsStorageAuditObservation -Range $Range -MaxEvents $MaxEvents
 }
 
-Export-ModuleMember -Function Get-WindowsStorageDisk, Get-WindowsStorageHistory
+Export-ModuleMember -Function Get-WindowsStorageDisk, Get-WindowsStoragePartition, Get-WindowsStorageHistory, Get-WindowsOtherOperatingSystem

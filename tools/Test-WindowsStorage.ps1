@@ -11,6 +11,14 @@ try {
                 Size = 128GB; IsOffline = $false
             }
         }
+        function script:Get-Partition {
+            param($ErrorAction)
+            [pscustomobject]@{
+                DiskNumber = 0; PartitionNumber = 1; DriveLetter = $null
+                AccessPaths = @(); Type = 'System'; GptType = '{C12A7328-F81F-11D2-BA4B-00A0C93EC93B}'; MbrType = $null
+                Size = 260MB; Offset = 1MB; IsBoot = $false; IsSystem = $true; IsHidden = $true
+            }
+        }
         function script:Get-PnpDevice {
             param($Class, [switch]$PresentOnly, $ErrorAction)
             if ($ProgressPreference -ne 'SilentlyContinue') { throw 'PnP progress can overlap the collection panel.' }
@@ -47,6 +55,25 @@ try {
     }
     $disk = Get-WindowsStorageDisk
     if ($disk.BusType -ne 'NVMe' -or $disk.SizeBytes -ne 128GB -or $disk.IsExternalBus) { throw 'Incorrect physical disk inventory.' }
+    $partition = Get-WindowsStoragePartition
+    if ($partition.PartitionNumber -ne 1 -or $partition.DiskNumber -ne 0 -or -not $partition.IsSystem -or $partition.DriveLetter) {
+        throw 'An unlettered system partition was lost.'
+    }
+    $fixture = Join-Path ([IO.Path]::GetTempPath()) ('logharvest-os-' + [guid]::NewGuid().ToString('N'))
+    $metadata = Join-Path $fixture 'etc/os-release'
+    try {
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $metadata))
+        [IO.File]::WriteAllLines($metadata, [string[]]@('ID=ubuntu','PRETTY_NAME="Ubuntu Test"','VERSION_ID="24.04"'))
+        $found = & $module { param($Root) Find-WindowsMountedOperatingSystem -Root $Root } $fixture
+        if ($found.Name -ne 'Ubuntu Test' -or $found.State -ne 'Detected' -or $found.Version -ne '24.04') {
+            throw 'Linux installation metadata was lost.'
+        }
+    }
+    finally {
+        [IO.File]::Delete($metadata)
+        [IO.Directory]::Delete((Split-Path -Parent $metadata))
+        [IO.Directory]::Delete($fixture)
+    }
     $range = [pscustomobject]@{ Start = [datetime]'2025-01-01'; End = [datetime]'2025-01-03' }
     $warnings = @()
     $rows = @(Get-WindowsStorageHistory -Range $range -MaxEvents 4 -WarningVariable warnings)

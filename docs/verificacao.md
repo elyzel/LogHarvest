@@ -1,17 +1,15 @@
 # Verificação local
 
-## Suíte do Windows
+## Cenário com evidências reais no Windows
 
 ```powershell
-.\tools\Test-LogHarvest.ps1
-.\tools\Test-LogHarvest.ps1 -BothPowerShells -Native -ReportPath .\output\teste-logharvest.json
+.\tools\Testar-LogHarvest.bat
+.\tools\Limpar-TesteLogHarvest.ps1 -Id <ID-do-teste> -WhatIf
 ```
 
-A suíte usa dados sintéticos para conferir autenticações aceitas e negadas, processos, tarefas e persistência, PowerShell, visitas e downloads de Chrome e Edge, inventário de discos, histórico USB e auditoria de reconhecimento de discos. Também valida Full e Triage, consultas vazias e acesso negado, cancelamento, criação de contas, Activity Cache, publicação de artefatos e hashes. As contas, tarefas, registros de auditoria e perfis de navegador reais ficam fora dos testes controlados.
+O cenário executa um PowerShell com marcador único, tenta registrar uma tarefa desabilitada e sem gatilhos, e abre uma página servida apenas em `127.0.0.1`. Clique no link para baixar o arquivo de teste em uma janela normal de Chrome ou Edge. Para exercícios de autenticação ou USB, bloqueie e desbloqueie a sessão ou conecte e ejete uma unidade de teste. A evidência disponível depende da auditoria do Windows e da configuração do navegador.
 
-`-BothPowerShells` executa as edições 5.1 e 7 disponíveis. `-Native` acrescenta leitura do log System da máquina e validação das exportações TXT e EVTX em um diretório temporário, com o intervalo padrão dos últimos sete dias. Use `-SystemStart` e `-SystemEnd` para selecionar uma janela com pelo menos três eventos do System. O código de saída é 1 se um teste falhar ou se nenhum PowerShell executar a suíte.
-
-O teste de navegador monta uma base sintética com o SQLite nativo do Windows se `sqlite3.exe` estiver ausente. Quando o executável está disponível, a suíte também compara a saída dos leitores e verifica a recuperação com WAL bloqueado. O relatório JSON é opcional e guarda a situação e a duração de cada teste.
+O arquivo `output/testes-seguranca/<ID>/teste.json` contém a janela UTC e a identificação do cenário. Execute a Análise Forense com perfil **Completo** e período **Última hora** antes da limpeza. Remova `-WhatIf` para efetivar a limpeza. Use `-PastaDownloads` quando o download estiver em outra pasta. A limpeza preserva o histórico do navegador, os logs do Windows e os pacotes exportados. Os scripts de regressão individuais continuam em `tools`.
 
 ## Extração no Windows
 

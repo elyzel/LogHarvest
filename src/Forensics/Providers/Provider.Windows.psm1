@@ -178,6 +178,152 @@ function Get-WindowsForensicInventory {
     }
 }
 
+function Read-WindowsSoftwareRegistry {
+    param([Microsoft.Win32.RegistryKey]$Hive, [string]$Scope, [string]$RegistrySource, [string]$UserSid)
+
+    foreach ($software in 'Software','Software\WOW6432Node') {
+        $path = "$software\Microsoft\Windows\CurrentVersion\Uninstall"
+        $uninstall = $null
+        try {
+            $uninstall = $Hive.OpenSubKey($path, $false)
+            if (-not $uninstall) { continue }
+            foreach ($key in $uninstall.GetSubKeyNames()) {
+                $entry = $null
+                try {
+                    $entry = $uninstall.OpenSubKey($key, $false)
+                    if (-not $entry) { continue }
+                    $options = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                    $name = $entry.GetValue('DisplayName', $null, $options)
+                    if ([string]::IsNullOrWhiteSpace($name)) { continue }
+                    [pscustomobject]@{
+                        DisplayName = $name
+                        DisplayVersion = $entry.GetValue('DisplayVersion', $null, $options)
+                        Publisher = $entry.GetValue('Publisher', $null, $options)
+                        InstallDate = $entry.GetValue('InstallDate', $null, $options)
+                        Scope = $Scope; UserSid = $UserSid; RegistrySource = $RegistrySource
+                    }
+                }
+                catch [UnauthorizedAccessException], [Security.SecurityException], [IO.IOException] {
+                    Write-Warning "Instalação ilegível em '$($Hive.Name)\$path\$key'. $($_.Exception.Message)"
+                }
+                finally { if ($entry) { $entry.Dispose() } }
+            }
+        }
+        catch [UnauthorizedAccessException], [Security.SecurityException], [IO.IOException] {
+            Write-Warning "Não foi possível listar instalações em '$($Hive.Name)\$path'. $($_.Exception.Message)"
+        }
+        finally { if ($uninstall) { $uninstall.Dispose() } }
+    }
+}
+
+function Read-WindowsOfflineSoftware {
+    param([string]$ProfilePath, [string]$UserSid)
+
+    if ($ProfilePath -notmatch '^[a-z]:[\\/]') { throw 'O caminho registrado do perfil não é local.' }
+    $profileAttributes = Get-ForensicPathAttributes $ProfilePath
+    if ($null -eq $profileAttributes -or -not ($profileAttributes -band [IO.FileAttributes]::Directory)) {
+        throw 'A pasta registrada do perfil não foi encontrada.'
+    }
+    if ($profileAttributes -band [IO.FileAttributes]::ReparsePoint) { throw 'A pasta registrada do perfil é redirecionada.' }
+    $name = if ($null -ne (Get-ForensicPathAttributes (Join-Path $ProfilePath 'NTUSER.MAN'))) { 'NTUSER.MAN' } else { 'NTUSER.DAT' }
+    $source = @(foreach ($leaf in $name,"$name.LOG","$name.LOG1","$name.LOG2") {
+        $path = Join-Path $ProfilePath $leaf
+        $attributes = Get-ForensicPathAttributes $path
+        if ($null -eq $attributes) {
+            if ($leaf -eq $name) { throw "$name ausente no perfil." }
+            continue
+        }
+        if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+            throw "Tipo de arquivo inesperado em '$leaf'."
+        }
+        $file = [IO.FileInfo]::new($path)
+        [pscustomobject]@{ Path = $path; Leaf = $leaf; Length = $file.Length; LastWriteUtc = $file.LastWriteTimeUtc }
+    })
+
+    if (-not ('LogHarvest.RegistrySnapshot' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'WindowsRegistrySnapshot.cs')
+    }
+
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ('logharvest-registry-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($temporary)
+    $handle = $null
+    $hive = $null
+    try {
+        foreach ($item in $source) {
+            [IO.File]::Copy($item.Path, (Join-Path $temporary $item.Leaf))
+        }
+        foreach ($item in $source) {
+            $current = [IO.FileInfo]::new($item.Path)
+            if ($current.Length -ne $item.Length -or $current.LastWriteTimeUtc -ne $item.LastWriteUtc) {
+                throw 'O hive do perfil foi alterado durante a cópia.'
+            }
+        }
+        $keyRead = [int][Security.AccessControl.RegistryRights]::ReadKey
+        $processAppKey = 1
+        $snapshot = Join-Path $temporary $name
+        $status = [LogHarvest.RegistrySnapshot]::RegLoadAppKeyW($snapshot, [ref]$handle, $keyRead, $processAppKey, 0)
+        $invalidRegistryDatabase = 1009
+        if ($status -eq $invalidRegistryDatabase -and [IO.File]::Exists((Join-Path $env:SystemRoot 'System32/offreg.dll'))) {
+            foreach ($entry in [LogHarvest.RegistrySnapshot]::ReadOfflineUninstall($snapshot)) {
+                [pscustomobject]@{
+                    DisplayName = $entry['DisplayName']; DisplayVersion = $entry['DisplayVersion']
+                    Publisher = $entry['Publisher']; InstallDate = $entry['InstallDate']
+                    Scope = 'User'; UserSid = $UserSid; RegistrySource = 'Offline'
+                }
+            }
+            return
+        }
+        if ($status -ne 0) { throw [ComponentModel.Win32Exception]::new($status) }
+        $hive = [Microsoft.Win32.RegistryKey]::FromHandle($handle)
+        Read-WindowsSoftwareRegistry -Hive $hive -Scope User -RegistrySource Offline -UserSid $UserSid
+    }
+    finally {
+        if ($hive) { $hive.Dispose() }
+        if ($handle) { $handle.Dispose() }
+        try {
+            foreach ($file in [IO.Directory]::EnumerateFiles($temporary)) {
+                $item = [IO.FileInfo]::new($file)
+                if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                $item.Delete()
+            }
+            [IO.Directory]::Delete($temporary)
+        }
+        catch {
+            Write-Warning "Falha ao limpar a cópia temporária do Registro em '$temporary'. $($_.Exception.Message)"
+        }
+    }
+}
+
+function Get-WindowsInstalledSoftware {
+    Read-WindowsSoftwareRegistry -Hive ([Microsoft.Win32.Registry]::LocalMachine) -Scope Machine -RegistrySource Live
+
+    $userSidPattern = '^S-1-(?:5-21|12-1)-[\d-]+$'
+    $profiles = @{}
+    try {
+        foreach ($profile in Get-WindowsProfileRegistration) {
+            if ($profile.SID -match $userSidPattern) { $profiles[$profile.SID] = $profile.ProfilePath }
+        }
+    }
+    catch [System.Management.Automation.PipelineStoppedException] { throw }
+    catch { Write-Warning "Não foi possível listar todos os perfis registrados. $($_.Exception.Message)" }
+    foreach ($sid in [Microsoft.Win32.Registry]::Users.GetSubKeyNames()) {
+        if ($sid -match $userSidPattern -and -not $profiles.ContainsKey($sid)) { $profiles[$sid] = $null }
+    }
+
+    foreach ($sid in ($profiles.Keys | Sort-Object)) {
+        $hive = $null
+        try {
+            $hive = [Microsoft.Win32.Registry]::Users.OpenSubKey($sid, $false)
+            if ($hive) { Read-WindowsSoftwareRegistry -Hive $hive -Scope User -RegistrySource Live -UserSid $sid }
+            elseif ($profiles[$sid]) { Read-WindowsOfflineSoftware -ProfilePath $profiles[$sid] -UserSid $sid }
+            else { Write-Warning "Registro do perfil '$sid' indisponível e sem pasta de perfil conhecida." }
+        }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { Write-Warning "Inventário de softwares incompleto para '$sid'. $($_.Exception.Message)" }
+        finally { if ($hive) { $hive.Dispose() } }
+    }
+}
+
 function Get-WindowsForensicCollector {
     <#
     .SYNOPSIS
@@ -276,18 +422,7 @@ function Get-WindowsForensicCollector {
         param($Range,$MaxEvents)
         Get-WindowsStorageHistory -Range $Range -MaxEvents $MaxEvents
     } }
-    @{ Key = 'softwares'; Profiles = @('Persistence'); Read = {
-        $roots = @(
-            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
-            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
-            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-        )
-        foreach ($root in $roots) {
-            if (Test-Path -LiteralPath $root) {
-                Get-ItemProperty -Path (Join-Path $root '*') | Select-Object DisplayName,DisplayVersion,Publisher,InstallDate
-            }
-        }
-    } }
+    @{ Key = 'softwares'; Profiles = @('Access','Persistence'); Read = { Get-WindowsInstalledSoftware } }
     @{ Key = 'prefetch-inventario'; Profiles = @('Persistence'); Read = {
         $path = Join-Path $env:SystemRoot 'Prefetch'
         if (-not (Test-Path -LiteralPath $path)) { throw 'A pasta Prefetch não está disponível.' }

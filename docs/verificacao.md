@@ -7,16 +7,16 @@
 .\tools\Limpar-TesteLogHarvest.ps1 -Id <ID-do-teste> -WhatIf
 ```
 
-O cenário executa um PowerShell com marcador único, tenta registrar uma tarefa desabilitada e sem gatilhos, e abre uma página servida apenas em `127.0.0.1`. Clique no link para baixar o arquivo de teste em uma janela normal de Chrome ou Edge. Para exercícios de autenticação ou USB, bloqueie e desbloqueie a sessão ou conecte e ejete uma unidade de teste. A evidência disponível depende da auditoria do Windows e da configuração do navegador.
+Execute o BAT como administrador na máquina de teste. Ele executa um PowerShell com marcador único, tenta registrar uma tarefa desabilitada e sem gatilhos, roda o cenário de senha antiga e abre uma página servida apenas em `127.0.0.1`. Clique no link de download em uma janela normal de Chrome ou Edge. Ao final, conecte e ejete um pendrive de teste e informe no terminal se concluiu, se falhou ou se deseja pular. Use `-SemUsb` para dispensar a confirmação manual.
 
-O arquivo `output/testes-seguranca/<ID>/teste.json` contém a janela UTC e a identificação do cenário. Execute a Análise Forense com perfil **Completo** e período **Última hora** antes da limpeza. Remova `-WhatIf` para efetivar a limpeza. Use `-PastaDownloads` quando o download estiver em outra pasta. A limpeza preserva o histórico do navegador, os logs do Windows e os pacotes exportados. Os scripts de regressão individuais continuam em `tools`.
+O terminal mostra o resultado de cada etapa e repete os resultados no resumo final. O arquivo `output/testes-seguranca/<ID>/teste.json` guarda a janela UTC, os resultados e a confirmação manual do USB. Execute a Análise Forense com perfil **Completo** e período **Última hora** para verificar quais evidências entraram no pacote antes da limpeza. Remova `-WhatIf` para efetivar a limpeza. Use `-PastaDownloads` quando o download estiver em outra pasta. A limpeza preserva o histórico do navegador, os logs do Windows e os pacotes exportados. Os scripts de regressão individuais continuam em `tools`.
 
 ### Senha antiga de uma conta descartável
 
 Execute em um terminal de 64 bits aberto como administrador na máquina Windows de teste.
 
 ```powershell
-.\tools\Testar-LogHarvest.bat -TestarSenhaAntiga -SemNavegador -SemTarefa
+.\tools\Testar-LogHarvest.bat -SemNavegador -SemTarefa -SemUsb
 ```
 
 O cenário cria uma conta local temporária, redefine sua senha e faz uma única tentativa de autenticação local do tipo Rede (3) com a senha anterior. As duas senhas são geradas em memória. A conta é removida ao final. Se a execução for interrompida, use o script de limpeza com o ID daquele teste.

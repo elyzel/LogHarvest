@@ -126,6 +126,12 @@ Nos perfis **Completo** e **Acesso e autenticação**, `02_events/password-chang
 
 É um indício para investigar credenciais desatualizadas em serviços, tarefas e clientes de rede. Um logon de rede também pode partir de uma ação manual. A cobertura depende da auditoria, do acesso ao canal Segurança, do intervalo e do limite de eventos por fonte. Para contas de domínio, o registro da troca pode estar no controlador de domínio. Para logins de sites e aplicações, a evidência pode estar nos logs do serviço autenticador ou provedor de identidade.
 
+### Escopo de usuários no Windows
+
+As fontes de eventos são consultadas no computador por canal e intervalo. O usuário que executa a coleta determina as permissões de leitura. A navegação consulta os perfis encontrados no Windows, conforme o acesso às bases. O inventário de softwares dos perfis **Completo**, **Acesso e autenticação** e **Persistência e execução** reúne instalações da máquina e por usuário. O Traceback associa as instalações por usuário ao SID do perfil.
+
+Para um perfil desconectado, o LogHarvest lê as entradas de desinstalação de 32 e 64 bits em uma cópia temporária de `NTUSER.DAT` ou `NTUSER.MAN`, com os arquivos de transação disponíveis. Geralmente, a leitura usa um hive privado do processo. Quando o Windows recusa a abertura como hive privado, a biblioteca de Registro offline pode ler uma cópia válida que dispense recuperação por log de transações. A cópia é removida ao concluir, e o pacote contém somente as entradas de software. `Scope` distingue a instalação da máquina da instalação por usuário, `UserSid` identifica o perfil e `RegistrySource` indica Registro ativo (`Live`) ou perfil desconectado (`Offline`). Perfis inacessíveis, ausentes ou ilegíveis são sinalizados como cobertura parcial. [Microsoft Learn — RegLoadAppKeyW](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regloadappkeyw) · [Microsoft Learn — OROpenHive](https://learn.microsoft.com/en-us/windows/win32/devnotes/oropenhive)
+
 ### Possível reuso de credencial antiga
 
 Quando o inventário de armazenamento de credenciais e a auditoria de troca de senha estão disponíveis, o LogHarvest gera `02_events/credential-reuse-signals.json` e `04_report/credential-reuse.html`. O histórico da coleta registra o total de grupos por prioridade. Se uma fonte faltar, a etapa aparece como **Ignorado**. Na triagem, o inventário de credenciais fica fora do escopo.

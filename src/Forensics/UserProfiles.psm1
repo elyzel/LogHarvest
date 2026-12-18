@@ -269,4 +269,4 @@ function Get-ForensicBrowserProfile {
     }
 }
 
-Export-ModuleMember -Function Get-ForensicUserHome, Get-ForensicProfileComparison, Get-ForensicUserProfile, Get-ForensicBrowserProfile, Get-ForensicPathAttributes, Get-WindowsRegisteredUserProfile, Add-WindowsAccountCreationEvidence
+Export-ModuleMember -Function Get-ForensicUserHome, Get-ForensicProfileComparison, Get-ForensicUserProfile, Get-ForensicBrowserProfile, Get-ForensicPathAttributes, Get-WindowsProfileRegistration, Get-WindowsRegisteredUserProfile, Add-WindowsAccountCreationEvidence

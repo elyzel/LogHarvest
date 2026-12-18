@@ -24,6 +24,16 @@ if (-not [IO.Directory]::Exists($root)) { throw "Pasta do teste inexistente: $ro
 if ([IO.File]::GetAttributes($root) -band [IO.FileAttributes]::ReparsePoint) { throw "Pasta de teste redirecionada: $root" }
 
 $marker = "LogHarvest teste de seguranca $Id"
+$accountName = 'lh-old-' + $Id.Substring(0,12)
+if (Get-Command Get-LocalUser -ErrorAction SilentlyContinue) {
+    $account = Get-LocalUser | Where-Object Name -eq $accountName
+    if ($account -and $account.Description -cne $marker) {
+        throw "A conta $accountName nao pertence a este teste."
+    }
+    if ($account -and $PSCmdlet.ShouldProcess($accountName,'Remover conta local do teste')) {
+        Remove-LocalUser -SID $account.SID -Confirm:$false
+    }
+}
 $taskName = "LogHarvest-Evidencia-$Id"
 $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
 if ($task) {

@@ -4,8 +4,9 @@ Set-StrictMode -Version Latest
 $collectorModule = Import-Module (Join-Path $PSScriptRoot '../src/Forensics/Collection.psm1') -PassThru -Force
 Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
 & $collectorModule {
-    param($AuditModulePath)
+    param($AuditModulePath, $ReuseModulePath)
     Import-Module $AuditModulePath
+    Import-Module $ReuseModulePath
     $script:Calls = [Collections.Generic.List[string]]::new()
     $script:ProgressCalls = [Collections.Generic.List[string]]::new()
     $script:CancelFixture = $false
@@ -68,11 +69,15 @@ Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
         $processed = 0
         foreach ($id in $ids) {
             $processed++
+            $audit = if ($id -eq 4625) {
+                @{ TargetUserName = 'svc-demo'; TargetDomainName = 'LAB'; TargetUserSid = ''; LogonType = '3'
+                    Status = '0xC000006D'; SubStatus = '0xC000006A'; WorkstationName = [Environment]::MachineName }
+            }
             [pscustomobject]@{
                 TimeCreated = $Range.Start.AddSeconds($processed - 1); LogName = $Source.Channel; Id = $id
                 Level = 'Info'; ProviderName = 'Microsoft-Windows-Eventlog'; MachineName = 'Fixture'; UserId = ''
                 Account = 'test-account'; RemoteAddress = '192.0.2.10'; Message = 'Synthetic test event'
-                RecordId = $processed; PasswordAudit = $null
+                RecordId = $processed; PasswordAudit = $audit
             }
         }
         if ($OnProgress) { & $OnProgress @{ Processed = $processed } }
@@ -137,13 +142,16 @@ Import-Module (Join-Path $PSScriptRoot '../src/Forensics/HarvestHistory.psm1')
     }
     function script:Get-ForensicCredentialStorage {
         [CmdletBinding()]param($Platform)
-        @{ PresentIndicators = 1; Stores = @(); WindowsPolicies = @() }
+        @{
+            CapturedUtc = [datetime]::UtcNow.ToString('o'); PresentIndicators = 1; WindowsPolicies = @()
+            Stores = @(@{ Status = 'Present'; Application = 'Browser'; Store = 'Login Data' })
+        }
     }
     function script:Get-WindowsLogCoverage {
         param($Channels,$RequestedStart)
         foreach ($channel in $Channels) { [pscustomobject]@{Channel=$channel;Error=$null} }
     }
-} (Join-Path $PSScriptRoot '../src/Forensics/PasswordChangeAudit.psm1')
+} (Join-Path $PSScriptRoot '../src/Forensics/PasswordChangeAudit.psm1') (Join-Path $PSScriptRoot '../src/Forensics/CredentialReuse.psm1')
 
 $parent = [IO.Path]::GetTempPath()
 $root = Join-Path $parent ('logharvest-triage-test-' + [guid]::NewGuid().ToString('N'))
@@ -190,6 +198,12 @@ try {
     $relative = '03_raw/artifacts/startup-files/000002.ini'
     $hash = (Get-FileHash -LiteralPath (Join-Path $full.Path $relative)).Hash.ToLowerInvariant()
     $history = (Read-HarvestHistory (Join-Path $full.Path '00_manifest/harvest-history.jsonl')).Records
+    $reuseEntry = $history | Where-Object sourceKey -like '*reuso de credencial antiga'
+    $reuseJson = Get-Content -LiteralPath (Join-Path $full.Path '02_events/credential-reuse-signals.json') -Raw | ConvertFrom-Json
+    if ($reuseJson.Counts.Media -ne 1 -or $reuseEntry.status -ne 'Completa' -or $reuseEntry.recordCount -ne 1 -or
+        $reuseEntry.validation -notlike '*Media: 1*' -or '04_report/credential-reuse.html' -notin $reuseEntry.outputFiles.path) {
+        throw 'Full did not publish the credential-reuse evidence and ledger counts.'
+    }
     $artifact = @($history | Where-Object sourceKey -eq 'startup-files')
     if ($full.Status -ne 'Parcial' -or $artifact.Count -ne 1 -or $artifact[0].outputFiles[0].sha256 -ne $hash -or
         "$hash  $relative" -notin (Get-Content -LiteralPath $full.HashFile)) {
@@ -198,6 +212,11 @@ try {
 
     & $collectorModule { $script:Calls.Clear(); $script:FullScenario = $false }
     $triage = Invoke-ForensicCollection @settings -Depth Triage
+    $triageHistory = (Read-HarvestHistory (Join-Path $triage.Path '00_manifest/harvest-history.jsonl')).Records
+    $reuseEntry = $triageHistory | Where-Object sourceKey -like '*reuso de credencial antiga'
+    if ($reuseEntry.status -ne 'Ignorado' -or [IO.File]::Exists((Join-Path $triage.Path '02_events/credential-reuse-signals.json'))) {
+        throw 'Triage did not record the credential-reuse step as skipped.'
+    }
     $triageCalls = (& $collectorModule { $script:Calls -join '|' })
     if ($triage.EventCount -ne 3 -or $triageCalls -notlike 'inventory conexoes-tcp True|inventory processos True|query SecurityExecution True|export SecurityExecution|query System True|export System|query PowerShellClassic True|export PowerShellClassic') {
         throw "Triage did not publish sources in priority order: $triageCalls"

@@ -11,6 +11,18 @@ O cenário executa um PowerShell com marcador único, tenta registrar uma tarefa
 
 O arquivo `output/testes-seguranca/<ID>/teste.json` contém a janela UTC e a identificação do cenário. Execute a Análise Forense com perfil **Completo** e período **Última hora** antes da limpeza. Remova `-WhatIf` para efetivar a limpeza. Use `-PastaDownloads` quando o download estiver em outra pasta. A limpeza preserva o histórico do navegador, os logs do Windows e os pacotes exportados. Os scripts de regressão individuais continuam em `tools`.
 
+### Senha antiga de uma conta descartável
+
+Execute em um terminal de 64 bits aberto como administrador na máquina Windows de teste.
+
+```powershell
+.\tools\Testar-LogHarvest.bat -TestarSenhaAntiga -SemNavegador -SemTarefa
+```
+
+O cenário cria uma conta local temporária, redefine sua senha e faz uma única tentativa de autenticação local do tipo Rede (3) com a senha anterior. As duas senhas são geradas em memória. A conta é removida ao final. Se a execução for interrompida, use o script de limpeza com o ID daquele teste.
+
+O bloco `SenhaAntiga` de `teste.json` lista os `RecordId` dos eventos observados. Procure o evento **4724** de redefinição bem-sucedida e o **4625** de senha incorreta (`0xC000006A`). Faça a Análise Forense **Completa**, com perfil **Acesso e autenticação** e período **Última hora**, e compare esses números com **Achados → Possível reuso de credencial antiga** no Traceback. A prioridade depende do vínculo, da origem e dos indicadores de repositório observados. A auditoria existente determina quais eventos são registrados. [Evento 4724](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4724) · [Evento 4625](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4625)
+
 ## Extração no Windows
 
 1. **Menu ponta a ponta** — Execute `.\WinLogExtractor.ps1`, pressione Enter, escolha Extração Específica e marque Sistema e Aplicação. Na tela de período, use **B** e confira que os canais continuam marcados. Escolha Últimas 24 horas e CSV, confirme e confira a quantidade de eventos e o destino. Na pergunta de retorno ao menu, use **B** para rever a pergunta sobre abrir a pasta. Responda **S** para voltar ao menu e, no menu de modos, digite `S` para sair.

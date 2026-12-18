@@ -256,21 +256,40 @@ function Invoke-ForensicCollection {
                 }
                 else {
                     $read = $collector.Read
+                    $onProgress = $null
+                    if ($collector.ContainsKey('ReportsProgress') -and ($TerminalProgress -or -not $Silent)) {
+                        $progressIndex = $completed - 1
+                        $checkBack = Get-Command Assert-LogHarvestContinue -CommandType Function
+                        $updateProgress = Get-Command Update-LogHarvestProgress -CommandType Function
+                        $onProgress = {
+                            param([timespan]$Elapsed)
+                            if ($TerminalProgress) { & $checkBack }
+                            $detail = 'Verificando arquivos dos pacotes ({0:mm\:ss})' -f $Elapsed
+                            if ($terminal) {
+                                & $updateProgress -Session $terminal -Index $progressIndex -Phase Starting -Detail $detail
+                            }
+                            elseif (-not $Silent) {
+                                Write-Progress @progressArgs -Status $detail -PercentComplete ([int](100 * $progressIndex / $total))
+                            }
+                        }.GetNewClosure()
+                    }
                     $snapshot = @{ Data = @(& {
                         [CmdletBinding()]
-                        param($ReadCollector, $CollectorRange, $CollectorLimit)
-                        & $ReadCollector $CollectorRange $CollectorLimit
-                    } $read $Range $MaxEvents -WarningAction SilentlyContinue -WarningVariable warnings) }
+                        param($ReadCollector, $CollectorRange, $CollectorLimit, $ProgressCallback)
+                        if ($ProgressCallback) { & $ReadCollector $CollectorRange $CollectorLimit $ProgressCallback }
+                        else { & $ReadCollector $CollectorRange $CollectorLimit }
+                    } $read $Range $MaxEvents $onProgress -WarningAction SilentlyContinue -WarningVariable warnings) }
                 }
                 $snapshot.CapturedUtc = [datetime]::UtcNow.ToString('o')
                 $stageCount = $snapshot.Data.Count
+                if ($collector.ContainsKey('ReportsProgress') -and $warnings.Count) { $stageState = 'Partial' }
                 Write-CaseJson -Path (Join-Path $volatile "$($collector.Key).json") -Value $snapshot
                 $detail = "$stageCount item(ns)"
                 if ($snapshot.ContainsKey('Method')) { $method = $snapshot.Method; $detail += " via $method" }
                 $status = if ($stageCount) { 'Concluído' } else { 'Vazio' }
                 Add-CaseStep $metadata $log 'Voláteis' $collector.Key $status $detail -Files "01_volatile/$($collector.Key).json"
             }
-            catch [System.Management.Automation.PipelineStoppedException] { $stageState = $null; throw }
+            catch [System.Management.Automation.PipelineStoppedException], [OperationCanceledException] { $stageState = $null; throw }
             catch { $stageState = 'Failed'; Add-CaseStep $metadata $log 'Voláteis' $collector.Key 'Falhou' $_.Exception.Message }
             finally {
                 if ($terminal -and $stageState) {
@@ -619,6 +638,37 @@ function Invoke-ForensicCollection {
                     FailuresAfterObservedChange = $audit.FailuresAfterObservedChange
                 }
                 Save-CaseHarvestSteps $history $metadata $stepStart -Method 'Correlação de eventos' -TimeCriterion Query -Count $audit.RelevantFailures
+            }
+        }
+        if ($isWindowsHost) {
+            $stepStart = $metadata.Steps.Count
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $source = 'Possível reuso de credencial antiga'
+            $storagePath = Join-Path $volatile 'credential-storage.json'
+            $auditPath = Join-Path $eventsDir 'password-change-auth-failures.json'
+            if (-not ([IO.File]::Exists($storagePath) -and [IO.File]::Exists($auditPath))) {
+                $reason = 'Inventário de credenciais ou auditoria de troca de senha indisponível para este caso.'
+                Add-CaseStep $metadata $log 'Relatório' $source 'Ignorado' $reason
+                Add-HarvestRecord -History $history -Phase 'Relatório' -SourceKey $source -Status Ignorado -Reason $reason
+            }
+            else {
+                try {
+                    Import-Module (Join-Path $PSScriptRoot 'CredentialReuse.psm1')
+                    $credentialReport = Get-CredentialReuseReport -ComputerName $hostName `
+                        -Storage (Get-Content -LiteralPath $storagePath -Raw | ConvertFrom-Json) `
+                        -Audit (Get-Content -LiteralPath $auditPath -Raw | ConvertFrom-Json)
+                    Write-CaseJson -Path (Join-Path $eventsDir 'credential-reuse-signals.json') -Value $credentialReport
+                    Write-CredentialReuseHtml -Path (Join-Path $report 'credential-reuse.html') -Report $credentialReport
+                    $details = @($credentialReport.Counts.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }) -join ', '
+                    $state = if ($credentialReport.Signals.Count) { 'Concluído' } else { 'Vazio' }
+                    Add-CaseStep $metadata $log 'Relatório' $source $state $details -Files '02_events/credential-reuse-signals.json','04_report/credential-reuse.html'
+                    Save-CaseHarvestSteps $history $metadata $stepStart -Method 'Correlação de eventos e inventário' -TimeCriterion Query -Timer $timer -Count $credentialReport.Signals.Count -Validation $details
+                }
+                catch [System.Management.Automation.PipelineStoppedException] { throw }
+                catch {
+                    Add-CaseStep $metadata $log 'Relatório' $source 'Falhou' $_.Exception.Message
+                    Save-CaseHarvestSteps $history $metadata $stepStart -Method 'Correlação de eventos e inventário' -TimeCriterion Query -Timer $timer
+                }
             }
         }
         if ($triage) {

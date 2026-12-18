@@ -1,6 +1,6 @@
 # LogHarvest
 
-O LogHarvest exporta eventos locais do Windows e reúne evidências forenses no Windows e no Ubuntu.
+O LogHarvest exporta logs locais e reúne evidências forenses no Windows e no Ubuntu.
 
 ## Início rápido no Windows
 
@@ -22,11 +22,24 @@ No terminal do Ubuntu, entre na pasta do projeto e execute:
 bash ./Iniciar-Ubuntu.sh
 ```
 
-O inicializador abre o menu da **Análise Forense**. Se aparecer `PowerShell 7 (pwsh) nao encontrado`, instale o PowerShell 7 no próprio Ubuntu e confira com `pwsh --version`. [Instalação do PowerShell no Ubuntu](https://learn.microsoft.com/powershell/scripting/install/install-ubuntu)
+O inicializador verifica as dependências e instala as que faltam. Usa Snap para o PowerShell e APT para o SQLite e ferramentas de inventário. O terminal pode pedir a senha do `sudo`. Depois, a Análise Forense roda com as permissões de quem chamou o inicializador.
+
+Use `bash ./Iniciar-Ubuntu.sh --sem-instalar` se o computador já estiver preparado ou se precisar evitar alterações nele antes da análise. As dependências já presentes são reaproveitadas. [PowerShell no Snap Store](https://snapcraft.io/install/powershell/ubuntu)
+
+O menu do Ubuntu tem quatro modos:
+
+| Modo | O que coleta |
+| --- | --- |
+| Extração Específica | Logs dos grupos selecionados. O menu oferece acesso e autenticação, execução e sistema, aplicações e serviços de contêineres. |
+| Extração Completa | Journal do sistema sem filtro de grupo, com fallback para os logs de texto previstos no catálogo, conforme a disponibilidade. |
+| Análise Forense | Pacote do caso com inventários, eventos, artefatos, relatório e hashes. |
+| Triagem Forense | Pacote do caso com inventários voláteis e eventos prioritários. |
+
+As extrações exportam **CSV** ou **JSON** no período escolhido. A específica gera um arquivo por grupo com resultados, e a completa reúne os eventos acessíveis em um arquivo. O painel final indica fontes sem resultados, parciais ou com erro.
 
 ## Análise forense
 
-No Windows, escolha **Análise Forense** em `Iniciar-Windows.bat`. No Ubuntu, use `bash ./Iniciar-Ubuntu.sh`. A análise usa `-Depth Full` por padrão. Para priorizar inventários voláteis e eventos de alto valor, escolha **Triagem Forense** no Windows. No Ubuntu, execute:
+Escolha **Análise Forense** ou **Triagem Forense** no menu do Windows ou do Ubuntu. Para automatizar a triagem no Ubuntu, execute:
 
 ```bash
 bash ./Iniciar-Ubuntu.sh -Depth Triage -Profile Full -CaseId INC-001 -Examiner Ana -Period Last6Hours -NoMenu

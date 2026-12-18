@@ -25,6 +25,197 @@ function Invoke-UbuntuInventory {
     $lines
 }
 
+function Get-UbuntuPackageIntegrity {
+    param([scriptblock]$OnProgress, [ValidateRange(1,86400)][int]$TimeoutSeconds = 600)
+
+    $dpkg = Get-Command dpkg -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $dpkg.Source
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.ArgumentList.Add('-V')
+    $process = [Diagnostics.Process]::Start($info)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        $timedOut = $false
+        while (-not $process.WaitForExit(1000)) {
+            if ($OnProgress) { $null = & $OnProgress $timer.Elapsed }
+            if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $timedOut = $true
+                try { $process.Kill($true) }
+                catch [InvalidOperationException] { if (-not $process.HasExited) { throw } }
+                Write-Warning "dpkg -V excedeu $TimeoutSeconds s. A verificação de integridade dos pacotes ficou incompleta."
+                break
+            }
+        }
+        if (-not $output.Wait(2000) -or -not $errors.Wait(2000)) {
+            Write-Warning 'Não foi possível recuperar toda a saída da verificação de integridade dos pacotes.'
+            return
+        }
+        $detail = $errors.GetAwaiter().GetResult().Trim()
+        if (-not $timedOut -and $process.ExitCode -ne 0) { throw "dpkg -V retornou $($process.ExitCode). $detail" }
+        if ($detail) { Write-Warning "dpkg -V: $detail" }
+        $output.GetAwaiter().GetResult() -split '\r?\n' | Where-Object { $_ }
+    }
+    finally {
+        try {
+            if (-not $process.HasExited) {
+                try { $process.Kill($true) }
+                catch [InvalidOperationException] { if (-not $process.HasExited) { throw } }
+            }
+        }
+        finally { $process.Dispose() }
+    }
+}
+
+function Get-UbuntuInstalledSoftware {
+    $format = '-f=${db:Status-Status}\t${binary:Package}\t${Version}\t${Architecture}\n'
+    foreach ($line in Invoke-UbuntuInventory 'dpkg-query' @('-W',$format)) {
+        $fields = ([string]$line).Split("`t")
+        if ($fields.Count -ne 4 -or $fields[0] -ne 'installed' -or -not $fields[1]) { continue }
+        [pscustomobject]@{ DisplayName = $fields[1]; DisplayVersion = $fields[2]; Architecture = $fields[3]; Source = 'dpkg' }
+    }
+
+    $snap = Get-Command snap -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($snap -and (Test-Path -LiteralPath '/run/snapd.socket')) {
+        try {
+            foreach ($line in (Invoke-UbuntuInventory 'timeout' @('15s',$snap.Source,'list') | Select-Object -Skip 1)) {
+                $fields = ([string]$line).Trim() -split '\s+'
+                if ($fields.Count -lt 5) { continue }
+                [pscustomobject]@{ DisplayName = $fields[0]; DisplayVersion = $fields[1]; Publisher = $fields[4]; Source = 'Snap' }
+            }
+        }
+        catch [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { Write-Warning "Inventário de pacotes Snap indisponível. $($_.Exception.Message)" }
+    }
+}
+
+function Get-UbuntuMountedVolume {
+    foreach ($line in (Invoke-UbuntuInventory 'df' @('-P','-T','-l','-B1') | Select-Object -Skip 1)) {
+        if ([string]$line -notmatch '^(?<device>.+?)\s+(?<fs>\S+)\s+(?<total>\d+)\s+\d+\s+(?<available>-?\d+)\s+\d+%\s+(?<mount>.+)$') {
+            Write-Warning "Linha do inventário de volumes não interpretada: $line"
+            continue
+        }
+        [pscustomobject]@{
+            Name = $Matches['mount']; MountPoint = $Matches['mount']; DevicePath = $Matches['device']
+            FileSystem = $Matches['fs']; TotalSize = [long]$Matches['total']; AvailableFreeSpace = [long]$Matches['available']
+            Source = 'df'
+        }
+    }
+}
+
+function Get-UbuntuBlockDevice {
+    param([ValidateSet('disk','part')][string]$Type)
+
+    $columns = 'NAME,PATH,TYPE,PKNAME,SIZE,FSTYPE,MOUNTPOINT,TRAN,RM,RO,MODEL,SERIAL,PARTTYPE,PARTUUID'
+    $json = (Invoke-UbuntuInventory 'lsblk' @('--json','--list','--bytes','--output',$columns)) -join "`n"
+    $devices = (ConvertFrom-Json -InputObject $json -AsHashtable)['blockdevices']
+    foreach ($device in $devices) {
+        if ($device['type'] -ne $Type) { continue }
+        [pscustomobject]@{
+            Name = $device['path']; DevicePath = $device['path']; ParentDisk = $device['pkname']
+            SizeBytes = $device['size']; FileSystem = $device['fstype']; MountPoint = $device['mountpoint']
+            BusType = $device['tran']; Model = $device['model']; SerialNumber = $device['serial']
+            PartitionType = $device['parttype']; PartitionUuid = $device['partuuid']
+            IsRemovable = $device['rm'] -in $true,1,'1'; IsReadOnly = $device['ro'] -in $true,1,'1'
+            Source = 'lsblk'
+        }
+    }
+}
+
+function Get-UbuntuSshFingerprint {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $PSNativeCommandUseErrorActionPreference = $false
+    $keygen = $null
+    $lineNumber = 0
+    $invalid = 0
+    foreach ($line in [IO.File]::ReadLines($Path)) {
+        $lineNumber++
+        $entry = $line.Trim()
+        if (-not $entry -or $entry.StartsWith('#')) { continue }
+        if (-not $keygen) {
+            $keygen = Get-Command ssh-keygen -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        }
+        # Entrega cada entrada ao OpenSSH para preservar a interpretação de opções entre aspas.
+        $result = @($entry | & $keygen.Source -l -E sha256 -f - 2>&1)
+        $code = $LASTEXITCODE
+        $fingerprints = @($result | ForEach-Object {
+            if ($_ -is [string] -and $_ -match '^\d+\s+(SHA256:[A-Za-z0-9+/=]+)') { $Matches[1] }
+        })
+        if ($code -ne 0 -or -not $fingerprints.Count) {
+            $invalid++
+            continue
+        }
+        foreach ($fingerprint in $fingerprints) {
+            [pscustomobject]@{ Path = $Path; LineNumber = $lineNumber; Fingerprint = $fingerprint }
+        }
+    }
+    if ($invalid) { Write-Warning "$invalid entrada(s) SSH sem impressão digital em '$Path'. As entradas válidas foram preservadas." }
+}
+
+function Get-UbuntuSocket {
+    foreach ($line in Invoke-UbuntuInventory 'ss' @('-H','-a','-n','-t','-u','-p')) {
+        $fields = ([string]$line).Trim() -split '\s+',7
+        if ($fields.Count -lt 6 -or $fields[0] -notin 'tcp','udp') { continue }
+        $local = [regex]::Match($fields[4], '^(?<address>.+):(?<port>\d+|\*)$')
+        $remote = [regex]::Match($fields[5], '^(?<address>.+):(?<port>\d+|\*)$')
+        if (-not $local.Success -or -not $remote.Success) { continue }
+        [pscustomobject]@{
+            Name = "$($fields[4]) → $($fields[5])"
+            Protocol = $fields[0]; State = $fields[1]
+            LocalAddress = $local.Groups['address'].Value.Trim('[',']'); LocalPort = $local.Groups['port'].Value
+            RemoteAddress = $remote.Groups['address'].Value.Trim('[',']'); RemotePort = $remote.Groups['port'].Value
+            Process = if ($fields.Count -eq 7) { $fields[6] }; Source = 'ss'
+        }
+    }
+}
+
+function Get-UbuntuNetworkInterface {
+    $json = (Invoke-UbuntuInventory 'ip' @('-j','address','show')) -join "`n"
+    foreach ($item in @(ConvertFrom-Json -InputObject $json -AsHashtable)) {
+        [pscustomobject]@{
+            Name = $item['ifname']; State = $item['operstate']; MacAddress = $item['address']; Source = 'ip'
+            IPv4Address = @($item['addr_info'] | Where-Object { $_['family'] -eq 'inet' } | ForEach-Object { $_['local'] })
+            IPv6Address = @($item['addr_info'] | Where-Object { $_['family'] -eq 'inet6' } | ForEach-Object { $_['local'] })
+        }
+    }
+}
+
+function Get-UbuntuRemovableStorageHistory {
+    param([psobject]$Range, [int]$MaxEvents)
+
+    $source = @{ Key = 'RemovableStorage'; Matches = @('_TRANSPORT=kernel'); Files = @() }
+    $devices = @{}
+    $observations = @(foreach ($event in Get-UbuntuForensicEvent -Source $source -Range $Range) {
+        $port = $null
+        $kind = $null
+        if ($event.Message -match '^usb-storage (?<port>\d+-[\d.]+):\d+\.\d+: USB Mass Storage device detected\b') {
+            $port = $Matches.port
+            $kind = 'LinuxUsbAttached'
+        }
+        elseif ($event.Message -match '^usb (?<port>\d+-[\d.]+): USB disconnect\b') {
+            $port = $Matches.port
+            $kind = 'LinuxUsbRemoved'
+        }
+        if (-not $kind -or -not $event.BootId) { continue }
+        $slot = "$($event.BootId)/$port"
+        if ($kind -eq 'LinuxUsbAttached') { $devices[$slot] = "$slot/$($event.RecordId)" }
+        elseif (-not $devices.ContainsKey($slot)) { continue }
+        [pscustomobject]@{
+            Name = "Armazenamento USB · $port"; BusType = 'USB'; DeviceInstanceId = $devices[$slot]
+            ObservationKind = $kind; ObservedUtc = $event.TimeCreated.ToUniversalTime().ToString('o')
+            Source = 'Journal do kernel'; RecordId = $event.RecordId
+        }
+        if ($kind -eq 'LinuxUsbRemoved') { $devices.Remove($slot) }
+    })
+    if ($MaxEvents -gt 0 -and $observations.Count -gt $MaxEvents) { $observations | Select-Object -Last $MaxEvents }
+    else { $observations }
+}
+
 function Get-UbuntuForensicCollector {
     <#
     .SYNOPSIS
@@ -35,7 +226,8 @@ function Get-UbuntuForensicCollector {
     [CmdletBinding()]
     param()
 
-    @{ Key = 'conexoes'; Profiles = @('Access','Persistence'); Read = { Invoke-UbuntuInventory 'ss' @('-tulpn') } }
+    @{ Key = 'conexoes'; Profiles = @('Access','Persistence'); Read = { Get-UbuntuSocket } }
+    @{ Key = 'rede'; Profiles = @('Access','Persistence'); Read = { Get-UbuntuNetworkInterface } }
     @{ Key = 'processos'; Profiles = @('Persistence'); Read = {
         Invoke-UbuntuInventory 'ps' @('-eo','user,pid,ppid,lstart,comm','--forest')
     } }
@@ -53,16 +245,22 @@ function Get-UbuntuForensicCollector {
     } }
     @{ Key = 'crontabs'; Profiles = @('Persistence'); Read = {
         foreach ($path in '/etc/crontab','/etc/cron.d','/var/spool/cron/crontabs') {
-            if (Test-Path -LiteralPath $path -PathType Leaf) {
-                [pscustomobject]@{ Path = $path; Lines = @(Get-Content -LiteralPath $path) }
-            }
-            elseif (Test-Path -LiteralPath $path -PathType Container) {
-                Get-ChildItem -LiteralPath $path -File | ForEach-Object {
-                    if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                        [pscustomobject]@{ Path = $_.FullName; Lines = @(Get-Content -LiteralPath $_.FullName) }
+            try {
+                if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    [pscustomobject]@{ Path = $path; Lines = @(Get-Content -LiteralPath $path) }
+                }
+                elseif (Test-Path -LiteralPath $path -PathType Container) {
+                    foreach ($file in Get-ChildItem -LiteralPath $path -File) {
+                        if (-not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                            try { [pscustomobject]@{ Path = $file.FullName; Lines = @(Get-Content -LiteralPath $file.FullName) } }
+                            catch [System.Management.Automation.PipelineStoppedException] { throw }
+                            catch { Write-Warning "Crontab indisponível em '$($file.FullName)'. $($_.Exception.Message)" }
+                        }
                     }
                 }
             }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch { Write-Warning "Crontabs indisponíveis em '$path'. $($_.Exception.Message)" }
         }
     } }
     @{ Key = 'usuarios'; Profiles = @('Access'); Read = {
@@ -74,10 +272,19 @@ function Get-UbuntuForensicCollector {
         }
     } }
     @{ Key = 'grupos'; Profiles = @('Access'); Read = {
+        $byGid = @{}
+        Get-Content -LiteralPath '/etc/passwd' | ForEach-Object {
+            $fields = $_.Split(':')
+            if ($fields.Count -ge 7) {
+                if (-not $byGid.ContainsKey($fields[3])) { $byGid[$fields[3]] = [Collections.Generic.List[string]]::new() }
+                $byGid[$fields[3]].Add($fields[0])
+            }
+        }
         Get-Content -LiteralPath '/etc/group' | ForEach-Object {
             $fields = $_.Split(':')
             if ($fields.Count -ge 4) {
-                [pscustomobject]@{ Name = $fields[0]; Gid = $fields[2]; Members = $fields[3] }
+                $primary = if ($byGid.ContainsKey($fields[2])) { $byGid[$fields[2]].ToArray() }
+                [pscustomobject]@{ Name = $fields[0]; Gid = $fields[2]; Members = $fields[3]; PrimaryMembers = @($primary | Where-Object { $_ }) }
             }
         }
     } }
@@ -86,24 +293,36 @@ function Get-UbuntuForensicCollector {
             $fields = $_.Split(':')
             if ($fields.Count -ge 7 -and ($fields[5] -eq '/root' -or $fields[5] -like '/home/*')) {
                 $file = Join-Path $fields[5] '.ssh/authorized_keys'
-                if (Test-Path -LiteralPath $file -PathType Leaf) {
-                    $item = Get-Item -LiteralPath $file
-                    if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                        Invoke-UbuntuInventory 'ssh-keygen' @('-l','-f',$item.FullName) | ForEach-Object {
-                            if ($_ -match '^\d+\s+(SHA256:[A-Za-z0-9+/=]+)') {
-                                [pscustomobject]@{ Path = $item.FullName; Fingerprint = $Matches[1] }
-                            }
+                try {
+                    if (Test-Path -LiteralPath $file -PathType Leaf) {
+                        $item = Get-Item -LiteralPath $file
+                        if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                            Get-UbuntuSshFingerprint -Path $item.FullName
                         }
                     }
                 }
+                catch [System.Management.Automation.PipelineStoppedException] { throw }
+                catch { Write-Warning "Impressões digitais SSH indisponíveis em '$file'. $($_.Exception.Message)" }
             }
         }
     } }
     @{ Key = 'sistema'; Profiles = @(); Read = {
-        Get-Content -LiteralPath '/etc/os-release'
+        $release = @(Get-Content -LiteralPath '/etc/os-release')
+        $fields = @{}
+        foreach ($line in $release) {
+            if ($line -match '^(PRETTY_NAME|NAME|VERSION_ID|ID)=(.*)$') {
+                $fields[$Matches[1]] = $Matches[2].Trim().Trim([char]34,[char]39)
+            }
+        }
+        $caption = if ($fields['PRETTY_NAME']) { $fields['PRETTY_NAME'] } else { $fields['NAME'] }
+        [pscustomobject]@{ Caption = $caption; Version = $fields['VERSION_ID']; Distribution = $fields['ID']; Release = $release }
     } }
-    @{ Key = 'armazenamento'; Profiles = @(); Read = {
-        Invoke-UbuntuInventory 'df' @('-P','-l')
+    @{ Key = 'armazenamento'; Profiles = @(); Read = { Get-UbuntuMountedVolume } }
+    @{ Key = 'discos-presentes'; Profiles = @(); Read = { Get-UbuntuBlockDevice -Type disk } }
+    @{ Key = 'particoes'; Profiles = @(); Read = { Get-UbuntuBlockDevice -Type part } }
+    @{ Key = 'historico-armazenamento'; Profiles = @(); Read = {
+        param($Range,$MaxEvents)
+        Get-UbuntuRemovableStorageHistory -Range $Range -MaxEvents $MaxEvents
     } }
     @{ Key = 'clock'; Profiles = @(); Read = { Invoke-UbuntuInventory 'timedatectl' @('status','--no-pager') } }
     @{ Key = 'kernel-modules'; Profiles = @('Persistence'); Read = {
@@ -112,8 +331,10 @@ function Get-UbuntuForensicCollector {
     @{ Key = 'shadow-metadata'; Profiles = @('Access'); Read = {
         Invoke-UbuntuInventory 'stat' @('--format=%n %a %u %g %s %y %z','/etc/shadow')
     } }
-    @{ Key = 'package-integrity'; Profiles = @('Persistence'); Read = {
-        Invoke-UbuntuInventory 'dpkg' @('-V')
+    @{ Key = 'softwares'; Profiles = @('Persistence'); Read = { Get-UbuntuInstalledSoftware } }
+    @{ Key = 'package-integrity'; Profiles = @('Persistence'); ReportsProgress = $true; Read = {
+        param($Range,$MaxEvents,[scriptblock]$OnProgress)
+        Get-UbuntuPackageIntegrity -OnProgress $OnProgress
     } }
     foreach ($firewall in 'ufw','iptables','nft') {
         if (-not (Get-Command $firewall -CommandType Application -ErrorAction SilentlyContinue)) { continue }
@@ -312,7 +533,7 @@ function Get-UbuntuForensicEvent {
                     [pscustomobject]@{
                         TimeCreated = [datetimeoffset]::FromUnixTimeMilliseconds(0).AddTicks($micros * 10).UtcDateTime
                         LogName = $log; Id = $null; RecordId = $row['__CURSOR']; Level = $level; ProviderName = $provider
-                        MachineName = $row['_HOSTNAME']; UserId = $row['_UID']; Message = $message
+                        MachineName = $row['_HOSTNAME']; UserId = $row['_UID']; Message = $message; BootId = $row['_BOOT_ID']
                     }
                 }
                 catch [System.Management.Automation.PipelineStoppedException] { throw }
@@ -377,7 +598,7 @@ function Export-UbuntuForensicRaw {
             $process.WaitForExit()
             $detail = $errors.GetAwaiter().GetResult()
             if ($process.ExitCode -ne 0) { throw "journalctl retornou $($process.ExitCode). $detail" }
-            if ((Get-Item -LiteralPath $temporary).Length -gt 0) {
+            if ([IO.FileInfo]::new($temporary).Length -gt 0) {
                 $journalPath = Join-Path $folder 'journal.export'
                 [IO.File]::Move($temporary,$journalPath)
                 $journalPath

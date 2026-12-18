@@ -1,6 +1,6 @@
 # Análise forense
 
-No Windows, abra `Iniciar-Windows.bat` e selecione **Análise Forense** no menu de modos. No Ubuntu, abra um terminal na pasta do projeto com PowerShell 7 instalado e execute `bash ./Iniciar-Ubuntu.sh`. A coleta ocorre no ambiente em que o processo é executado.
+No Windows, abra `Iniciar-Windows.bat`. No Ubuntu, execute `bash ./Iniciar-Ubuntu.sh` na pasta do projeto. Nos dois menus, selecione **Análise Forense** para abrir a coleta de evidências. A coleta ocorre no ambiente em que o processo é executado.
 
 Escolha o perfil, informe um nome como **Caso 123**, o examinador, o período e o caminho completo de exportação. Pressione Enter no destino para usar `output`. O manifesto e o relatório mantêm o nome original, e o nome da pasta usa uma versão adequada ao sistema de arquivos. **Completo** combina os perfis. **Acesso e autenticação** prioriza sessões, contas e logs de acesso. **Persistência e execução** prioriza processos, serviços, tarefas, registros de execução e mecanismos de inicialização. Se o sistema restringir alguma fonte, o manifesto registra a coleta como parcial e indica o que faltou.
 
@@ -126,6 +126,25 @@ Nos perfis **Completo** e **Acesso e autenticação**, `02_events/password-chang
 
 É um indício para investigar credenciais desatualizadas em serviços, tarefas e clientes de rede. Um logon de rede também pode partir de uma ação manual. A cobertura depende da auditoria, do acesso ao canal Segurança, do intervalo e do limite de eventos por fonte. Para contas de domínio, o registro da troca pode estar no controlador de domínio. Para logins de sites e aplicações, a evidência pode estar nos logs do serviço autenticador ou provedor de identidade.
 
+### Possível reuso de credencial antiga
+
+Quando o inventário de armazenamento de credenciais e a auditoria de troca de senha estão disponíveis, o LogHarvest gera `02_events/credential-reuse-signals.json` e `04_report/credential-reuse.html`. O histórico da coleta registra o total de grupos por prioridade. Se uma fonte faltar, a etapa aparece como **Ignorado**. Na triagem, o inventário de credenciais fica fora do escopo.
+
+**Esquemas verificados**
+
+- O inventário traz `PresentIndicators` numérico, `Stores` com um estado por entrada e `WindowsPolicies` com aplicação, escopo, política e estado. A referência de repositório no novo relatório é a posição da entrada em `Stores`, começando em 1.
+- A auditoria traz `Failures` com `LogonType` numérico, `Status`/`SubStatus`, estação, IP, processo, `FailureRecordId` e `RecordedOn`. Os campos `PasswordChange*` documentam a troca já vinculada. `MatchBasis` indica `SID` ou `DomainAndAccount`. O arquivo exportado contém o critério de vínculo, com o SID usado internamente na auditoria.
+- As visitas e o contexto do navegador identificam o diretório do usuário e o perfil do navegador. A ligação desses perfis com a conta do evento de autenticação fica indeterminada. O novo relatório usa os dois artefatos anteriores e preserva o esquema de `triage-signals.json`.
+
+| Prioridade | Evidência observada |
+| --- | --- |
+| Alta | Falha com troca anterior vinculada e indicadores de repositórios na máquina de origem identificada. |
+| Média | Falha com conta e origem identificadas, sem troca vinculada no período coletado. |
+| Baixa | Falha com troca vinculada, sem indicadores de repositórios na origem observada ou sem inventário dessa origem. |
+| Inconclusivo | Conta ou origem sem identificação, ou troca vinculada com inventário inconclusivo na origem. |
+
+No Traceback, abra **Achados → Possível reuso de credencial antiga** e use a conta, a origem e os registros do canal Segurança para investigar. Os totais representam grupos e falhas observadas no pacote. Os repositórios descrevem a máquina na hora da coleta. A atribuição de uma falha a um serviço, site ou senha salva requer verificação manual.
+
 ## Unidades de armazenamento no Windows
 
 Na Análise Forense, `01_volatile/armazenamento.json` registra os volumes locais montados e identifica volumes removíveis. `01_volatile/discos-presentes.json` registra os discos físicos visíveis, com identificação, barramento, tamanho e número de série quando disponíveis.
@@ -153,6 +172,10 @@ O Windows Activity Cache é preservado em uma pasta por base, com os nomes origi
 Os critérios `LastWriteUtc`, `WholeFile` e `Snapshot` ficam registrados no índice. A última gravação é um filtro de arquivo. Ela pode divergir da data da atividade registrada dentro dele. Cópias de bases em uso dependem das permissões e do estado dos arquivos. Arquivos que mudam durante a cópia são descartados e sinalizados. Uma cópia de Amcache, SRUM ou ActivitiesCache pode precisar de aquisição offline para análise consistente.
 
 A cobertura pendente inclui aquisição offline de hives completos, `$MFT`, `$UsnJrnl`, `$LogFile`, conteúdo excluído da lixeira, RAM, pagefile e hiberfil. Também permanecem pendentes a interpretação temporal interna de Amcache, SRUM, ActivitiesCache e das entradas binárias do Registro, conteúdo de sessões e abas restauráveis, metadados de logins e cache de navegadores, varredura do volume inteiro, medição independente do desvio do relógio, linha de comando exata da aquisição e assinatura do manifesto. Cookies, senhas, chaves privadas e chaves Wi-Fi ficam fora da coleta.
+
+No Ubuntu, `package-integrity` mostra o tempo decorrido de `dpkg -V`. A etapa tem limite de 10 minutos. Se exceder o limite, a coleta registra cobertura parcial, preserva a saída disponível e continua com as demais fontes. Em um terminal interativo, **B** pode cancelar durante a verificação.
+
+No Ubuntu, o inventário de rede registra os endereços das interfaces e os pontos local e remoto dos sockets. O histórico de armazenamento USB usa o journal do kernel no período selecionado. A remoção é associada à conexão quando o journal conserva uma identificação de armazenamento na mesma porta USB e na mesma inicialização. Conexões fora do período e dispositivos sem mensagem identificável podem ficar sem histórico.
 
 ### Conferir os hashes
 

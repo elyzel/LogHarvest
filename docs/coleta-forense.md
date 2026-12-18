@@ -126,6 +126,20 @@ Nos perfis **Completo** e **Acesso e autenticação**, `02_events/password-chang
 
 É um indício para investigar credenciais desatualizadas em serviços, tarefas e clientes de rede. Um logon de rede também pode partir de uma ação manual. A cobertura depende da auditoria, do acesso ao canal Segurança, do intervalo e do limite de eventos por fonte. Para contas de domínio, o registro da troca pode estar no controlador de domínio. Para logins de sites e aplicações, a evidência pode estar nos logs do serviço autenticador ou provedor de identidade.
 
+### Correlação de senha entre controlador de domínio e estação
+
+Use o mesmo **ID de caso** nas coletas e escolha um período que cubra a troca no controlador e a falha na estação. No controlador Windows, o LogHarvest identifica a função do computador e gera `02_events/domain-password-changes.json` a partir dos eventos **4723/4724 bem-sucedidos** do canal Segurança. Na estação, a coleta de **Acesso e autenticação** ou **Completo** preserva os eventos **4625** pertinentes e o contexto de repositórios da máquina.
+
+No Traceback, importe **os dois ZIPs juntos**. A correlação entre pacotes exige SHA-256 verificado e o mesmo ID de caso. Ela prefere o SID e, quando a falha não informa esse identificador, aceita domínio e conta exatos sem ambiguidade entre SIDs. Em **Achados**, uma troca vinculada cita o controlador, o RecordId e o arquivo de origem. **Alta** também exige indicadores de repositório na estação atribuída como origem. Falhas atribuíveis sem troca vinculada continuam **Média**.
+
+Para gerar a correlação já no JSON e no HTML da coleta da estação, forneça o JSON do controlador pelo caminho local.
+
+```powershell
+.\LogHarvest.ps1 -Profile Access -CaseId INC-01 -Examiner 'Equipe TI' -Period Last24Hours -NoMenu -DomainControllerAudit 'C:\Evidencias\domain-password-changes.json'
+```
+
+O arquivo do controlador deve ter sido gerado pelo LogHarvest para o mesmo caso. A coleta na estação registra o nome e o SHA-256 de cada JSON recebido. O vínculo é um indício cronológico para investigação e pode depender da janela de retenção e da sincronização dos relógios.
+
 ### Escopo de usuários no Windows
 
 As fontes de eventos são consultadas no computador por canal e intervalo. O usuário que executa a coleta determina as permissões de leitura. A navegação consulta os perfis encontrados no Windows, conforme o acesso às bases. O inventário de softwares dos perfis **Completo**, **Acesso e autenticação** e **Persistência e execução** reúne instalações da máquina e por usuário. O Traceback associa as instalações por usuário ao SID do perfil.

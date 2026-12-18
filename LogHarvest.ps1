@@ -16,6 +16,8 @@ Nome exibido no relatório e no manifesto, como Caso 123.
 Nome do examinador.
 .PARAMETER Notes
 Observações registradas no manifesto.
+.PARAMETER DomainControllerAudit
+Caminhos de arquivos domain-password-changes.json exportados pelo LogHarvest no controlador para o mesmo caso.
 .PARAMETER Period
 Período dos eventos.
 .PARAMETER Start
@@ -45,6 +47,7 @@ param(
     [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })][string]$CaseName,
     [ValidateNotNullOrEmpty()][string]$Examiner,
     [string]$Notes,
+    [string[]]$DomainControllerAudit = @(),
     [ValidateSet('LastHour','Last6Hours','Last24Hours','Today','Yesterday','Last7Days','Last30Days','Last90Days','Custom')]
     [string]$Period,
     [datetime]$Start,
@@ -281,6 +284,7 @@ try {
                     $elevated = @{
                         Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $caseIdentifier; CaseName = $selectedCaseName
                         Depth = $Depth
+                        DomainControllerAudit = $DomainControllerAudit
                         Examiner = $selectedExaminer; Notes = [string]$selectedNotes; MaxEvents = $MaxEvents
                         Start = $range.Start; End = $range.End; OutputPath = $destination
                         NoMenu = $true; Silent = [bool]$Silent; Ascii = [bool]$Ascii; ElevatedRun = $true
@@ -299,6 +303,7 @@ try {
                     $settings = @{
                         Platform = $hostPlatform; Profile = $selectedProfile; CaseId = $caseIdentifier; CaseName = $selectedCaseName
                         Depth = $Depth
+                        DomainControllerAudit = $DomainControllerAudit
                         Examiner = $selectedExaminer; Notes = $selectedNotes; Range = $range; Directory = $destination; MaxEvents = $MaxEvents
                         Privilege = $privilege; Silent = $Silent; TerminalProgress = (-not $NoMenu -or $ElevatedRun); Ascii = $Ascii
                     }

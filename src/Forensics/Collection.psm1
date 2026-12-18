@@ -97,6 +97,7 @@ function Invoke-ForensicCollection {
         [string]$CaseName,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Examiner,
         [string]$Notes,
+        [string[]]$DomainControllerAudit = @(),
         [Parameter(Mandatory)][psobject]$Range,
         [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Directory,
         [ValidateRange(0,2147483647)][int]$MaxEvents,
@@ -117,6 +118,9 @@ function Invoke-ForensicCollection {
     $planPath = Join-Path $PSScriptRoot "../../config/Forensic.$Platform.psd1"
     $plan = Import-PowerShellDataFile -LiteralPath $planPath
     $triage = $Depth -eq 'Triage'
+    if ($DomainControllerAudit.Count -and (-not $isWindowsHost -or $Profile -eq 'Persistence' -or $triage)) {
+        throw 'Os eventos de controlador exigem Análise Forense Completa no Windows, com perfil Completo ou Acesso e autenticação.'
+    }
     $sources = @($plan.Sources | Where-Object { $Profile -eq 'Full' -or $Profile -in $_.Profiles })
     $collectors = @(& "Get-${Platform}ForensicCollector" | Where-Object { $_.Profiles.Count -eq 0 -or $Profile -eq 'Full' -or $Profile -in $_.Profiles })
     $unavailableInventory = [Collections.Generic.List[hashtable]]::new()
@@ -629,7 +633,48 @@ function Invoke-ForensicCollection {
             if ($selectedBySource.ContainsKey('SecurityAccess')) {
                 $stepStart = $metadata.Steps.Count
                 Import-Module (Join-Path $PSScriptRoot 'PasswordChangeAudit.psm1')
-                $audit = Get-PasswordChangeAudit -Events $selectedBySource['SecurityAccess']
+                $securityEvents = $selectedBySource['SecurityAccess']
+                $dcStep = 'Eventos de senha do controlador de domínio'
+                $product = Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\ProductOptions' -Name ProductType -ErrorAction SilentlyContinue
+                if ($product -eq 'LanmanNT') {
+                    $dcEvidence = [pscustomobject]@{
+                        SchemaVersion = 1; CaseId = $CaseId; ComputerName = $hostName
+                        Changes = @(Get-DomainPasswordChanges -Events $securityEvents -ComputerName $hostName)
+                    }
+                    Write-CaseJson -Path (Join-Path $eventsDir 'domain-password-changes.json') -Value $dcEvidence
+                    $state = if ($dcEvidence.Changes.Count) { 'Concluído' } else { 'Vazio' }
+                    Add-CaseStep $metadata $log 'Eventos' $dcStep $state "$($dcEvidence.Changes.Count) alteração(ões) observada(s) no controlador local." -Files '02_events/domain-password-changes.json'
+                    Save-CaseHarvestSteps $history $metadata $stepStart -Method 'Auditoria Windows' -TimeCriterion Query -Count $dcEvidence.Changes.Count
+                }
+                $domainChanges = @()
+                if ($DomainControllerAudit.Count) {
+                    $stepStart = $metadata.Steps.Count
+                    $importStep = 'Eventos importados de controladores'
+                    $referenced = @{}
+                    $imported = @(foreach ($inputPath in ($DomainControllerAudit | Select-Object -Unique)) {
+                        try { Import-DomainPasswordChanges -Path $inputPath -CaseId $CaseId }
+                        catch [System.Management.Automation.PipelineStoppedException] { throw }
+                        catch {
+                            Add-CaseStep $metadata $log 'Eventos' $importStep 'Falhou' "$([IO.Path]::GetFileName($inputPath)). $($_.Exception.Message)"
+                        }
+                    })
+                    if ($imported.Count) {
+                        foreach ($package in $imported) {
+                            foreach ($change in $package.Changes) {
+                                $key = "$($change.Host)|$($change.EventId)|$($change.RecordId)|$($change.TimeUtc)"
+                                $referenced[$key] = $change
+                            }
+                        }
+                        $domainChanges = @($referenced.Values)
+                        $importPath = '02_events/domain-password-changes-imported.json'
+                        Write-CaseJson -Path (Join-Path $root $importPath) -Value $imported
+                        $state = if ($domainChanges.Count) { 'Concluído' } else { 'Vazio' }
+                        Add-CaseStep $metadata $log 'Eventos' $importStep $state "$($domainChanges.Count) alteração(ões) importada(s) de $($imported.Count) arquivo(s)." -Files $importPath
+                    }
+                    Save-CaseHarvestSteps $history $metadata $stepStart -Method 'Importação de artefatos LogHarvest' -Count $domainChanges.Count
+                }
+                $stepStart = $metadata.Steps.Count
+                $audit = Get-PasswordChangeAudit -Events $securityEvents -DomainChanges $domainChanges
                 Write-CaseJson -Path (Join-Path $eventsDir 'password-change-auth-failures.json') -Value $audit
                 Add-CaseStep $metadata $log 'Eventos' 'Auditoria de troca de senha' 'Concluído' "$($audit.RelevantFailures) falha(s) relevante(s)" -Files '02_events/password-change-auth-failures.json'
                 $metadata.PasswordChangeAudit = [ordered]@{
@@ -638,6 +683,11 @@ function Invoke-ForensicCollection {
                     FailuresAfterObservedChange = $audit.FailuresAfterObservedChange
                 }
                 Save-CaseHarvestSteps $history $metadata $stepStart -Method 'Correlação de eventos' -TimeCriterion Query -Count $audit.RelevantFailures
+            }
+            elseif ($DomainControllerAudit.Count) {
+                $message = 'Eventos de falha da estação indisponíveis para cruzar com os registros fornecidos.'
+                Add-CaseStep $metadata $log 'Eventos' 'Eventos de senha do controlador de domínio' 'Ignorado' $message
+                Add-HarvestRecord -History $history -Phase 'Eventos' -SourceKey 'Eventos de senha do controlador de domínio' -Status Ignorado -Reason $message
             }
         }
         if ($isWindowsHost) {

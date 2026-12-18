@@ -57,12 +57,14 @@ function Get-CredentialReuseReport {
                 TimeUtc = $failure.PasswordChangeUtc; Host = $failure.PasswordChangeRecordedOn
                 Channel = 'Security'; EventId = $failure.PasswordChangeEventId
                 RecordId = [string]$failure.PasswordChangeRecordId; MatchBasis = $failure.MatchBasis
+                Source = if ($failure.PSObject.Properties['PasswordChangeSource']) { $failure.PasswordChangeSource }
             }
         }
         [pscustomobject]@{
             Priority = $priority; Account = $account; Domain = $domain; Origin = [string]$origin; Workstation = $workstation
             RemoteAddress = $address; Process = $process; RecordedOn = $hostName; LogonType = [int]$failure.LogonType
             Context = $context; TimeUtc = $failure.TimeUtc; RecordId = $failure.FailureRecordId; Change = $change
+            TargetSid = if ($failure.PSObject.Properties['TargetSid']) { $failure.TargetSid }
         }
     })
 
@@ -80,7 +82,10 @@ function Get-CredentialReuseReport {
                 FirstUtc = $first.TimeUtc; LastUtc = $ordered[-1].TimeUtc; RepositoryContext = $first.Context
                 StoreReferences = @(if ($first.Context -eq 'Indicadores presentes') { $stores | ForEach-Object StoreIndex })
                 Evidence = @(foreach ($row in $ordered) {
-                    [pscustomobject]@{ Channel = 'Security'; EventId = 4625; Host = $row.RecordedOn; RecordId = [string]$row.RecordId; TimeUtc = $row.TimeUtc; Change = $row.Change }
+                    [pscustomobject]@{
+                        Channel = 'Security'; EventId = 4625; Host = $row.RecordedOn; RecordId = [string]$row.RecordId
+                        TimeUtc = $row.TimeUtc; Change = $row.Change; TargetSid = $row.TargetSid
+                    }
                 })
                 Notice = 'Indício de possível reuso de credencial antiga. Não confirma a existência de senha salva para este serviço específico. Requer verificação manual.'
             }

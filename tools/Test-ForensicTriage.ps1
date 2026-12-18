@@ -210,6 +210,26 @@ try {
         throw "The hidden artifact was not verified in both the history and the case checksums. Matching history records: $($artifact.Count)."
     }
 
+    $domainPath = Join-Path $root 'domain-password-changes.json'
+    @{
+        SchemaVersion = 1; CaseId = 'TEST'; ComputerName = 'DC-DEMO'
+        Changes = @(@{
+            Host = 'DC-DEMO.lab.test'; Channel = 'Security'; EventId = 4724; RecordId = '70'
+            TimeUtc = $settings.Range.Start.AddMinutes(-1).ToUniversalTime().ToString('o')
+            Domain = 'LAB'; Account = 'svc-demo'; TargetSid = 'S-1-5-21-42-11-12-1001'
+        })
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $domainPath -Encoding UTF8
+    $domainFull = Invoke-ForensicCollection @fullSettings -DomainControllerAudit $domainPath -MaxEvents 5
+    $domainReuse = Get-Content -LiteralPath (Join-Path $domainFull.Path '02_events/credential-reuse-signals.json') -Raw | ConvertFrom-Json
+    $domainHistory = (Read-HarvestHistory (Join-Path $domainFull.Path '00_manifest/harvest-history.jsonl')).Records
+    $import = $domainHistory | Where-Object sourceKey -eq 'Eventos importados de controladores'
+    if ($domainFull.EventCount -ne 7 -or $domainReuse.Counts.Alta -ne 1 -or $import.recordCount -ne 1 -or
+        $domainReuse.Signals[0].Evidence[0].Change.Host -ne 'DC-DEMO.lab.test' -or
+        $domainReuse.Signals[0].Evidence[0].Change.RecordId -ne '70' -or
+        $domainReuse.Signals[0].Evidence[0].Change.Source -ne 'DomainController') {
+        throw 'Full did not preserve the imported domain-controller change and original station timeline.'
+    }
+
     & $collectorModule { $script:Calls.Clear(); $script:FullScenario = $false }
     $triage = Invoke-ForensicCollection @settings -Depth Triage
     $triageHistory = (Read-HarvestHistory (Join-Path $triage.Path '00_manifest/harvest-history.jsonl')).Records

@@ -142,6 +142,8 @@ O arquivo do controlador deve ter sido gerado pelo LogHarvest para o mesmo caso.
 
 ### Escopo de usuários no Windows
 
+O inventário `01_volatile/sistema.json` registra, quando disponível, a data de instalação reportada pelo Windows e a fonte desse dado. O Traceback a apresenta em **Inventário → Sistemas operacionais**. A data indica a instalação reportada pelo sistema em execução. Para investigar formatação, confronte esse dado com evidências de implantação ou manutenção do disco e com os logs de instalação disponíveis.
+
 As fontes de eventos são consultadas no computador por canal e intervalo. O usuário que executa a coleta determina as permissões de leitura. A navegação consulta os perfis encontrados no Windows, conforme o acesso às bases. O inventário de softwares dos perfis **Completo**, **Acesso e autenticação** e **Persistência e execução** reúne instalações da máquina e por usuário. O Traceback associa as instalações por usuário ao SID do perfil.
 
 Para um perfil desconectado, o LogHarvest lê as entradas de desinstalação de 32 e 64 bits em uma cópia temporária de `NTUSER.DAT` ou `NTUSER.MAN`, com os arquivos de transação disponíveis. Geralmente, a leitura usa um hive privado do processo. Quando o Windows recusa a abertura como hive privado, a biblioteca de Registro offline pode ler uma cópia válida que dispense recuperação por log de transações. A cópia é removida ao concluir, e o pacote contém somente as entradas de software. `Scope` distingue a instalação da máquina da instalação por usuário, `UserSid` identifica o perfil e `RegistrySource` indica Registro ativo (`Live`) ou perfil desconectado (`Offline`). Perfis inacessíveis, ausentes ou ilegíveis são sinalizados como cobertura parcial. [Microsoft Learn — RegLoadAppKeyW](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regloadappkeyw) · [Microsoft Learn — OROpenHive](https://learn.microsoft.com/en-us/windows/win32/devnotes/oropenhive)
@@ -166,6 +168,10 @@ Quando o inventário de armazenamento de credenciais e a auditoria de troca de s
 No Traceback, abra **Achados → Possível reuso de credencial antiga** e use a conta, a origem e os registros do canal Segurança para investigar. Os totais representam grupos e falhas observadas no pacote. Os repositórios descrevem a máquina na hora da coleta. A atribuição de uma falha a um serviço, site ou senha salva requer verificação manual.
 
 ## Unidades de armazenamento no Windows
+
+Na Análise Forense Completa, `01_volatile/evidencias-formatacao.json` registra a verificação de formatação. O Traceback apresenta os itens em **Inventário → Evidências de formatação**. As fontes incluem os logs de texto do Windows Setup, transcrições do DiskPart encontradas nos perfis e a criação do processo `format.com` no evento 4688 do canal Segurança, quando disponível no período. O relatório conserva a fonte e a linha ou o RecordId. [Microsoft Learn — logs de instalação](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-setup-log-files-and-event-logs?view=windows-11) · [Microsoft Learn — evento 4688](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4688)
+
+Uma conclusão explícita na fonte permite marcar a operação como **Confirmado**. A criação de um processo ou a data de instalação do Windows permanecem **Inconclusivo** para confirmar formatação. Disco, conta e horário são avaliados separadamente. A conta registrada pode ser de execução do processo ou da sessão, e a origem pode informar um horário sem fuso. O número de disco vem da evidência e não é deduzido pela letra atual do volume.
 
 Na Análise Forense, `01_volatile/armazenamento.json` registra os volumes locais montados e identifica volumes removíveis. `01_volatile/discos-presentes.json` registra os discos físicos visíveis, com identificação, barramento, tamanho e número de série quando disponíveis.
 

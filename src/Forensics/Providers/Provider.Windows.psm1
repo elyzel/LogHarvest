@@ -4,6 +4,7 @@ Import-Module (Join-Path $PSScriptRoot '../../Windows/EventQuery.psm1')
 Import-Module (Join-Path $PSScriptRoot '../../Windows/EventExport.psm1')
 Import-Module (Join-Path $PSScriptRoot 'WindowsInventory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'WindowsStorage.psm1')
+Import-Module (Join-Path $PSScriptRoot 'WindowsFormatting.psm1')
 Import-Module (Join-Path $PSScriptRoot '../UserProfiles.psm1')
 
 function Get-TcpSnapshotFromNetstat {
@@ -58,6 +59,22 @@ function Get-LocalUserSnapshot {
     }
 }
 
+function Get-WindowsInstallationEvidence {
+    param($CimInstallDate)
+
+    if ($CimInstallDate -is [datetime] -and $CimInstallDate -ne [datetime]::MinValue) {
+        return @{ InstallDateUtc = $CimInstallDate.ToUniversalTime().ToString('o'); InstallDateSource = 'Win32_OperatingSystem.InstallDate' }
+    }
+    $seconds = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallDate -ErrorAction SilentlyContinue
+    if ($seconds -is [ValueType] -and $seconds -gt 0) {
+        return @{
+            InstallDateUtc = [datetimeoffset]::FromUnixTimeSeconds([long]$seconds).UtcDateTime.ToString('o')
+            InstallDateSource = 'CurrentVersion/InstallDate'
+        }
+    }
+    @{ InstallDateUtc = $null; InstallDateSource = $null }
+}
+
 function Get-SystemSnapshotFromRegistry {
     $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $build = [int]$version.CurrentBuildNumber
@@ -82,9 +99,11 @@ function Get-SystemSnapshotFromRegistry {
     catch [System.Management.Automation.PipelineStoppedException] { throw }
     catch { Write-Warning "Hora de inicialização indisponível no log Sistema. $($_.Exception.Message)" }
 
+    $installation = Get-WindowsInstallationEvidence
     [pscustomobject]@{
         Caption = $caption; Version = '{0}.{1}.{2}' -f $version.CurrentMajorVersionNumber, $version.CurrentMinorVersionNumber, $build
         BuildNumber = [string]$build; OSArchitecture = $architecture; LastBootUpTime = $bootTime; Volume = $env:SystemDrive
+        InstallDateUtc = $installation.InstallDateUtc; InstallDateSource = $installation.InstallDateSource
     }
 }
 
@@ -406,8 +425,12 @@ function Get-WindowsForensicCollector {
     @{
         Key = 'sistema'; Profiles = @()
         Read = {
-            Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
-                Select-Object Caption,Version,BuildNumber,OSArchitecture,LastBootUpTime,@{ Name = 'Volume'; Expression = { $_.SystemDrive } }
+            $system = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+            $installation = Get-WindowsInstallationEvidence -CimInstallDate $system.InstallDate
+            $system | Select-Object Caption,Version,BuildNumber,OSArchitecture,LastBootUpTime,
+                @{ Name = 'Volume'; Expression = { $_.SystemDrive } },
+                @{ Name = 'InstallDateUtc'; Expression = { $installation.InstallDateUtc } },
+                @{ Name = 'InstallDateSource'; Expression = { $installation.InstallDateSource } }
         }
         Fallback = @{ Method = 'Registro e evento de inicialização'; Read = { Get-SystemSnapshotFromRegistry } }
     }
@@ -418,6 +441,10 @@ function Get-WindowsForensicCollector {
     @{ Key = 'discos-presentes'; Profiles = @(); Read = { Get-WindowsStorageDisk } }
     @{ Key = 'particoes'; Profiles = @(); Read = { Get-WindowsStoragePartition } }
     @{ Key = 'instalacoes-so'; Profiles = @(); Read = { Get-WindowsOtherOperatingSystem } }
+    @{ Key = 'evidencias-formatacao'; Profiles = @(); UseRange = $true; Read = {
+        param($Range)
+        Get-WindowsFormattingEvidence -Range $Range
+    } }
     @{ Key = 'historico-armazenamento'; Profiles = @(); UseRange = $true; Read = {
         param($Range,$MaxEvents)
         Get-WindowsStorageHistory -Range $Range -MaxEvents $MaxEvents

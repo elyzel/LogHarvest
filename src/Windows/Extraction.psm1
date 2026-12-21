@@ -59,13 +59,13 @@ function Invoke-WindowsLogExport {
     $eventCount = 0L
     $cancelled = $false
     $progress = $null
-    if ($TerminalProgress -and -not $Silent) {
-        $progress = New-LogHarvestProgress -Names @($Sources | ForEach-Object { $_.Nome }) -Ascii:$Ascii
-    }
     $levels = @()
     if ($Level) { $levels = @(Get-EventLevelNumber -Level $Level) }
 
     try {
+        if ($TerminalProgress -and -not $Silent) {
+            $progress = New-LogHarvestProgress -Names @($Sources | ForEach-Object { $_.Nome }) -Ascii:$Ascii
+        }
         for ($index = 0; $index -lt $Sources.Count; $index++) {
             if ($TerminalProgress) { Assert-LogHarvestContinue }
             $source = $Sources[$index]

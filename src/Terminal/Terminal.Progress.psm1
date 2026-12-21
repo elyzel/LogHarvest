@@ -36,13 +36,16 @@ function New-LogHarvestProgress {
     )
 
     $items = foreach ($name in $Names) { @{ Name = $name; Phase = 'Waiting'; Count = 0; DurationMs = $null; Total = $null } }
-    @{
+    $session = @{
         View = New-TerminalView -Ascii:$Ascii
         Timer = [Diagnostics.Stopwatch]::StartNew()
         Items = @($items)
         LastDraw = -500
         Unit = $Unit
+        PreviousNativeProgress = $global:ProgressPreference
     }
+    $global:ProgressPreference = 'SilentlyContinue'
+    $session
 }
 
 function Format-LogHarvestBar {
@@ -197,8 +200,11 @@ function Close-LogHarvestProgress {
     [CmdletBinding()]
     param([Parameter(Mandatory)][hashtable]$Session)
 
-    $Session.Timer.Stop()
-    Close-TerminalView -View $Session.View
+    try {
+        $Session.Timer.Stop()
+        Close-TerminalView -View $Session.View
+    }
+    finally { $global:ProgressPreference = $Session.PreviousNativeProgress }
 }
 
 Export-ModuleMember -Function New-LogHarvestProgress,Update-LogHarvestProgress,Close-LogHarvestProgress,Assert-LogHarvestContinue

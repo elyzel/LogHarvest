@@ -38,6 +38,14 @@ try {
         $separate = $root.CreateSubKey('Software\Example')
         try { $separate.SetValue('DisplayName', 'Out of scope') }
         finally { $separate.Dispose() }
+        foreach ($mapping in @(@{ Drive = 'Z'; Path = '\\server\docs'; Type = 131072 }, @{ Drive = 'W'; Path = '\\web@SSL\DavWWWRoot'; Type = 3014656 })) {
+            $network = $root.CreateSubKey("Network\$($mapping.Drive)")
+            try {
+                $network.SetValue('RemotePath', $mapping.Path)
+                $network.SetValue('ProviderType', $mapping.Type, [Microsoft.Win32.RegistryValueKind]::DWord)
+            }
+            finally { $network.Dispose() }
+        }
     }
     finally {
         if ($root) { $root.Dispose() }
@@ -68,7 +76,19 @@ try {
     }
     if (-not (@($limits) -match $missingSid)) { throw 'The missing profile did not produce a coverage warning.' }
     if (@($limits) -match 'cópia temporária') { throw 'The copied hive was not removed.' }
+    $collector = Get-WindowsForensicCollector | Where-Object Key -eq 'smb-saida-perfis'
+    $result = Get-WindowsForensicInventory -Collector $collector -WarningAction SilentlyContinue -WarningVariable limits
+    $mappings = @($result.Data | Where-Object UserSid -eq $fixtureSid)
+    if ($mappings.Count -ne 1 -or $mappings[0].RemotePath -ne '\\server\docs' -or $mappings[0].RegistrySource -ne 'Offline' -or
+        $mappings[0].State -ne 'Saved' -or $mappings[0].Protocol -ne 'SMB' -or -not (@($limits) -match $missingSid) -or
+        $original -ne (Get-FileHash -LiteralPath $path).Hash) {
+        throw 'Offline SMB mapping did not preserve the source or exclude WebDAV.'
+    }
     if ([IO.File]::Exists((Join-Path $env:SystemRoot 'System32/offreg.dll'))) {
+        $networkFallback = @([LogHarvest.RegistrySnapshot]::ReadOfflineNetwork($path))
+        if (@($networkFallback | Where-Object { $_['KeyName'] -eq 'Z' -and $_['ProviderType'] -eq '131072' }).Count -ne 1) {
+            throw 'The offline registry fallback missed the network mapping provider type.'
+        }
         $fallback = @([LogHarvest.RegistrySnapshot]::ReadOfflineUninstall($path))
         $fallbackNames = @($fallback | ForEach-Object { $_['DisplayName'] })
         if ($fallback.Count -ne 2 -or 'Example (Software)' -notin $fallbackNames -or
@@ -78,7 +98,7 @@ try {
             throw 'The offline registry fallback did not preserve the same software entries and source file.'
         }
     }
-    "Offline software inventory passed on PowerShell $($PSVersionTable.PSVersion)"
+    "Offline software and SMB inventories passed on PowerShell $($PSVersionTable.PSVersion)"
 }
 finally {
     Remove-Module -ModuleInfo $module

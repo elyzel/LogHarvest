@@ -47,6 +47,7 @@ bash ./Iniciar-Ubuntu.sh -Depth Triage -Profile Full -CaseId INC-001 -Examiner A
 
 ## Documentação
 
+- [Matriz de cobertura](docs/matriz-de-cobertura.md) — evidências por modo, perfil e plataforma, dependências, destinos no Traceback e diagnóstico de ausências.
 - [Extração no Windows](docs/extracao-windows.md) — menu, parâmetros, formatos, catálogo e solução de problemas.
 - [Coleta forense](docs/coleta-forense.md) — perfis, pacote de evidências e conferência dos hashes.
 - [Arquitetura](docs/arquitetura.md) — responsabilidades, fluxo de dados e pontos de extensão.

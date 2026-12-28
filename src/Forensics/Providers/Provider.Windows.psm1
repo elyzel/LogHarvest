@@ -5,6 +5,7 @@ Import-Module (Join-Path $PSScriptRoot '../../Windows/EventExport.psm1')
 Import-Module (Join-Path $PSScriptRoot 'WindowsInventory.psm1')
 Import-Module (Join-Path $PSScriptRoot 'WindowsStorage.psm1')
 Import-Module (Join-Path $PSScriptRoot 'WindowsFormatting.psm1')
+Import-Module (Join-Path $PSScriptRoot 'WindowsSecurityLogs.psm1')
 Import-Module (Join-Path $PSScriptRoot '../UserProfiles.psm1')
 
 function Get-TcpSnapshotFromNetstat {
@@ -235,8 +236,47 @@ function Read-WindowsSoftwareRegistry {
     }
 }
 
-function Read-WindowsOfflineSoftware {
-    param([string]$ProfilePath, [string]$UserSid)
+function New-WindowsSmbMapping {
+    param($Drive, $RemotePath, $ProviderName, $ProviderType, $UserSid, $RegistrySource)
+
+    if ($Drive -notmatch '^[a-z]$' -or $RemotePath -notmatch '^\\\\[^\\/@]+\\[^\\/]+' -or
+        $RemotePath -match '^\\\\[^\\]+\\DavWWWRoot(?:\\|$)' -or
+        ($ProviderType -and $ProviderType -ne '131072') -or
+        (-not $ProviderType -and $ProviderName -match 'WebDAV|Web Client|NFS|NetWare')) { return }
+    $letter = $Drive.ToUpperInvariant() + ':'
+    [pscustomobject]@{
+        Name = "$letter $RemotePath"; Drive = $letter; RemotePath = $RemotePath; UserSid = $UserSid
+        ProviderName = $ProviderName; ProviderType = $ProviderType; RegistrySource = $RegistrySource
+        Source = "HKEY_USERS\$UserSid\Network\$Drive"; State = 'Saved'
+        Protocol = $(if ($ProviderType -eq '131072') { 'SMB' } else { 'UNC / SMB provavel' })
+    }
+}
+
+function Read-WindowsSmbRegistry {
+    param([Microsoft.Win32.RegistryKey]$Hive, [string]$UserSid, [string]$RegistrySource)
+
+    $network = $Hive.OpenSubKey('Network', $false)
+    if (-not $network) { return }
+    try {
+        foreach ($drive in $network.GetSubKeyNames()) {
+            $entry = $null
+            try {
+                $entry = $network.OpenSubKey($drive, $false)
+                if ($entry) {
+                    New-WindowsSmbMapping $drive ($entry.GetValue('RemotePath')) ($entry.GetValue('ProviderName')) `
+                        ($entry.GetValue('ProviderType')) $UserSid $RegistrySource
+                }
+            }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch { Write-Warning "Falha ao ler o mapeamento '$drive' do perfil '$UserSid'. $($_.Exception.Message)" }
+            finally { if ($entry) { $entry.Dispose() } }
+        }
+    }
+    finally { $network.Dispose() }
+}
+
+function Read-WindowsOfflineRegistryInventory {
+    param([string]$ProfilePath, [string]$UserSid, [ValidateSet('Software','Smb')][string]$Inventory)
 
     if ($ProfilePath -notmatch '^[a-z]:[\\/]') { throw 'O caminho registrado do perfil não é local.' }
     $profileAttributes = Get-ForensicPathAttributes $ProfilePath
@@ -283,6 +323,12 @@ function Read-WindowsOfflineSoftware {
         $status = [LogHarvest.RegistrySnapshot]::RegLoadAppKeyW($snapshot, [ref]$handle, $keyRead, $processAppKey, 0)
         $invalidRegistryDatabase = 1009
         if ($status -eq $invalidRegistryDatabase -and [IO.File]::Exists((Join-Path $env:SystemRoot 'System32/offreg.dll'))) {
+            if ($Inventory -eq 'Smb') {
+                foreach ($entry in [LogHarvest.RegistrySnapshot]::ReadOfflineNetwork($snapshot)) {
+                    New-WindowsSmbMapping $entry['KeyName'] $entry['RemotePath'] $entry['ProviderName'] $entry['ProviderType'] $UserSid Offline
+                }
+                return
+            }
             foreach ($entry in [LogHarvest.RegistrySnapshot]::ReadOfflineUninstall($snapshot)) {
                 [pscustomobject]@{
                     DisplayName = $entry['DisplayName']; DisplayVersion = $entry['DisplayVersion']
@@ -294,7 +340,8 @@ function Read-WindowsOfflineSoftware {
         }
         if ($status -ne 0) { throw [ComponentModel.Win32Exception]::new($status) }
         $hive = [Microsoft.Win32.RegistryKey]::FromHandle($handle)
-        Read-WindowsSoftwareRegistry -Hive $hive -Scope User -RegistrySource Offline -UserSid $UserSid
+        if ($Inventory -eq 'Smb') { Read-WindowsSmbRegistry -Hive $hive -UserSid $UserSid -RegistrySource Offline }
+        else { Read-WindowsSoftwareRegistry -Hive $hive -Scope User -RegistrySource Offline -UserSid $UserSid }
     }
     finally {
         if ($hive) { $hive.Dispose() }
@@ -315,8 +362,14 @@ function Read-WindowsOfflineSoftware {
 
 function Get-WindowsInstalledSoftware {
     Read-WindowsSoftwareRegistry -Hive ([Microsoft.Win32.Registry]::LocalMachine) -Scope Machine -RegistrySource Live
+    Get-WindowsProfileRegistryInventory -Inventory Software
+}
+
+function Get-WindowsProfileRegistryInventory {
+    param([ValidateSet('Software','Smb')][string]$Inventory)
 
     $userSidPattern = '^S-1-(?:5-21|12-1)-[\d-]+$'
+    if ($Inventory -eq 'Smb') { $userSidPattern = '^S-1-\d+(?:-\d+)+$' }
     $profiles = @{}
     try {
         foreach ($profile in Get-WindowsProfileRegistration) {
@@ -333,12 +386,15 @@ function Get-WindowsInstalledSoftware {
         $hive = $null
         try {
             $hive = [Microsoft.Win32.Registry]::Users.OpenSubKey($sid, $false)
-            if ($hive) { Read-WindowsSoftwareRegistry -Hive $hive -Scope User -RegistrySource Live -UserSid $sid }
-            elseif ($profiles[$sid]) { Read-WindowsOfflineSoftware -ProfilePath $profiles[$sid] -UserSid $sid }
+            if ($hive) {
+                if ($Inventory -eq 'Smb') { Read-WindowsSmbRegistry -Hive $hive -UserSid $sid -RegistrySource Live }
+                else { Read-WindowsSoftwareRegistry -Hive $hive -Scope User -RegistrySource Live -UserSid $sid }
+            }
+            elseif ($profiles[$sid]) { Read-WindowsOfflineRegistryInventory -ProfilePath $profiles[$sid] -UserSid $sid -Inventory $Inventory }
             else { Write-Warning "Registro do perfil '$sid' indisponível e sem pasta de perfil conhecida." }
         }
         catch [System.Management.Automation.PipelineStoppedException] { throw }
-        catch { Write-Warning "Inventário de softwares incompleto para '$sid'. $($_.Exception.Message)" }
+        catch { Write-Warning "Inventário $Inventory incompleto para '$sid'. $($_.Exception.Message)" }
         finally { if ($hive) { $hive.Dispose() } }
     }
 }
@@ -450,6 +506,15 @@ function Get-WindowsForensicCollector {
         Get-WindowsStorageHistory -Range $Range -MaxEvents $MaxEvents
     } }
     @{ Key = 'softwares'; Profiles = @('Access','Persistence'); Read = { Get-WindowsInstalledSoftware } }
+    @{ Key = 'smb-saida-perfis'; Profiles = @('Access','Persistence'); Read = { Get-WindowsProfileRegistryInventory -Inventory Smb } }
+    @{ Key = 'protecao-endpoint'; Profiles = @('Access','Persistence'); UseRange = $true; Read = {
+        param($Range,$MaxEvents)
+        Get-WindowsEndpointLogEvent -Range $Range -MaxEvents $MaxEvents
+    } }
+    @{ Key = 'trafego-firewall'; Profiles = @('Access','Persistence'); UseRange = $true; Read = {
+        param($Range)
+        Get-WindowsFirewallTraffic -Range $Range
+    } }
     @{ Key = 'prefetch-inventario'; Profiles = @('Persistence'); Read = {
         $path = Join-Path $env:SystemRoot 'Prefetch'
         if (-not (Test-Path -LiteralPath $path)) { throw 'A pasta Prefetch não está disponível.' }

@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'UserProfiles.psm1')
 Import-Module (Join-Path $PSScriptRoot 'SqliteSnapshot.psm1')
+Import-Module (Join-Path $PSScriptRoot 'Providers/WindowsSecurityLogs.psm1')
 
 function Get-ForensicArtifactSource {
     [CmdletBinding()]
@@ -84,14 +85,17 @@ function Get-ForensicArtifactSource {
 
 function Get-ForensicArtifactFile {
     [CmdletBinding()]
-    param([IO.DirectoryInfo]$Folder, [string]$Pattern, [int]$Depth)
+    param([IO.DirectoryInfo]$Folder, [string]$Pattern, [int]$Depth, [string]$FileNameRegex)
 
     if ($Folder.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
     $Folder.GetFiles($Pattern) |
-        Where-Object { $_.Name -like $Pattern -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }
+        Where-Object {
+            $_.Name -like $Pattern -and (-not $FileNameRegex -or $_.Name -match $FileNameRegex) -and
+                -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        }
     if ($Depth -gt 0) {
         foreach ($child in $Folder.GetDirectories()) {
-            try { Get-ForensicArtifactFile $child $Pattern ($Depth - 1) }
+            try { Get-ForensicArtifactFile $child $Pattern ($Depth - 1) $FileNameRegex }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch { Write-Warning "Falha ao listar '$($child.FullName)'. $($_.Exception.Message)" }
         }
@@ -111,6 +115,12 @@ function Export-ForensicFileArtifacts {
     $start = $Range.Start.ToUniversalTime()
     $end = $Range.End.ToUniversalTime()
     foreach ($warning in $warnings) { $steps.Add(@{ Source = 'Perfis'; Status = 'Atenção'; Detail = [string]$warning }) }
+    if ($Platform -eq 'Windows') {
+        $specs += @(Get-WindowsEndpointLogSource)
+        $warnings = @()
+        $specs += @(Get-WindowsFirewallLogSource -WarningVariable warnings -WarningAction SilentlyContinue)
+        foreach ($warning in $warnings) { $steps.Add(@{ Source = 'firewall-traffic'; Status = 'Atenção'; Detail = [string]$warning }) }
+    }
 
     foreach ($spec in $specs) {
         $warnings = @()
@@ -118,7 +128,8 @@ function Export-ForensicFileArtifacts {
             $attributes = Get-ForensicPathAttributes -Path $spec.Path
             if (-not ($attributes -band [IO.FileAttributes]::Directory)) { continue }
             $folder = [IO.DirectoryInfo]::new($spec.Path)
-            $files = @(Get-ForensicArtifactFile -Folder $folder -Pattern $spec.Pattern -Depth $spec.Depth -WarningVariable warnings -WarningAction SilentlyContinue)
+            $files = @(Get-ForensicArtifactFile -Folder $folder -Pattern $spec.Pattern -Depth $spec.Depth `
+                -FileNameRegex $spec['FileNameRegex'] -WarningVariable warnings -WarningAction SilentlyContinue)
         }
         catch [System.Management.Automation.PipelineStoppedException] { throw }
         catch {
@@ -166,12 +177,13 @@ function Export-ForensicFileArtifacts {
             $temporary = $null
             try {
                 $changed = $file.LastWriteTimeUtc
+                $created = $file.CreationTimeUtc
                 if ($spec.Filter -eq 'LastWriteUtc' -and ($changed -lt $start -or $changed -gt $end)) { continue }
+                if ($spec.Filter -eq 'FileWindow' -and ($changed.Ticks -lt $start.Ticks -or $created.Ticks -gt $end.Ticks)) { continue }
                 if ($seen.Contains($file.FullName)) { continue }
                 $targetFolder = [IO.Path]::Combine($Directory, $spec.Key)
                 [void][IO.Directory]::CreateDirectory($targetFolder)
                 $length = $file.Length
-                $created = $file.CreationTimeUtc
                 $extension = if ($file.Extension -match '^\.[A-Za-z0-9_-]{1,32}$') { $file.Extension } else { '' }
                 $name = '{0:D6}{1}' -f ($rows.Count + 1), $extension
                 $target = [IO.Path]::Combine($targetFolder, $name)
@@ -182,11 +194,13 @@ function Export-ForensicFileArtifacts {
                     throw 'O arquivo mudou durante a leitura.'
                 }
                 [IO.File]::Move($temporary, $target)
-                $rows.Add([pscustomobject][ordered]@{
+                $row = [ordered]@{
                     Source = $spec.Key; SourcePath = $file.FullName; File = "$($spec.Key)/$name"
                     Filter = $spec.Filter; Length = $length; CreationUtc = $created.ToString('o')
                     LastWriteUtc = $changed.ToString('o')
-                })
+                }
+                if ($spec.ContainsKey('Product')) { $row.Product = $spec.Product }
+                $rows.Add([pscustomobject]$row)
                 [void]$seen.Add($file.FullName)
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }

@@ -21,6 +21,7 @@ Pressione **Enter** na abertura do LogHarvest. A tela exibe o host, o sistema op
 - **Extração Rápida** usa o mesmo seletor de canais e prepara um CSV de metadados da última hora por fonte. Confirme o destino e execute.
 - **Extração Completa** consulta os canais ativos e reúne os eventos em um arquivo, com o canal de origem na coluna `LogName`.
 - **Análise Forense** reúne as evidências e gera o pacote do caso.
+- **Triagem Forense** gera um pacote com inventários voláteis e eventos prioritários. Consulte o escopo de cada opção. [Matriz de cobertura](matriz-de-cobertura.md)
 
 Os menus de modo, período, formato e perfil forense usam as mesmas setas e Enter. Em um terminal sem leitura de teclas, selecione pelo número exibido. Digite o caminho de exportação ou pressione **Enter** para usar `output`. Revise o resumo e confirme com **S**. No período personalizado, informe as datas e horas locais em `dd/MM/yyyy HH:mm`. O painel acompanha a contagem, o tempo e as fontes processadas.
 

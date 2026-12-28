@@ -502,6 +502,18 @@ function Invoke-ForensicCollection {
                 }
                 Write-CaseJson -Path (Join-Path $artifactPath 'index.json') -Value $fileArtifacts.Files
                 Add-CaseStep $metadata $log 'Artefatos' 'Índice' 'Concluído' -Files '03_raw/artifacts/index.json'
+                $endpointFiles = @(foreach ($file in $fileArtifacts.Files | Where-Object Source -eq 'endpoint-logs') {
+                    [pscustomobject]@{
+                        Name = "$($file.Product) / $([IO.Path]::GetFileName($file.SourcePath))"
+                        Product = $file.Product; SourcePath = $file.SourcePath; ArchivePath = "03_raw/artifacts/$($file.File)"
+                        Length = $file.Length; LastWriteUtc = $file.LastWriteUtc; EvidenceType = 'File'
+                    }
+                })
+                if ($endpointFiles.Count) {
+                    $relative = '01_volatile/protecao-endpoint-arquivos.json'
+                    Write-CaseJson -Path (Join-Path $root $relative) -Value @{ CapturedUtc = [datetime]::UtcNow.ToString('o'); Data = $endpointFiles }
+                    Add-CaseStep $metadata $log 'Artefatos' 'protecao-endpoint-arquivos' 'Concluído' "$($endpointFiles.Count) arquivo(s)." -Files $relative
+                }
             }
             catch [System.Management.Automation.PipelineStoppedException] { throw }
             catch {

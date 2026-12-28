@@ -57,6 +57,8 @@ Execute os scripts nos dois PowerShells do Windows. O primeiro usa fontes contro
 
 ## Coleta forense
 
+Para verificar a cobertura de uma execução, compare o modo, o perfil e a plataforma com a [matriz de cobertura](matriz-de-cobertura.md). No Windows, execute `tools/Test-WindowsSecurityLogs.ps1` em Windows PowerShell 5.1 e PowerShell 7 para testar o parser do firewall e conferir a preservação de arquivos brutos por hash. Execute `tools/Test-WindowsSoftwareInventory.ps1` nos dois para testar softwares e mapeamentos SMB de um perfil offline sem alterar o hive de origem. Os testes usam dados sintéticos. A cobertura dos logs reais do BEST depende da instalação e configuração do agente na estação.
+
 ### Publicação, triagem e interrupção
 
 Execute em Windows PowerShell 5.1 e PowerShell 7. Os dois primeiros testes usam dados controlados. O terceiro usa o canal System local em um intervalo fixo, exporta para um diretório temporário e publica apenas métricas e hashes de comparação.

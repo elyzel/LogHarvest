@@ -2,6 +2,8 @@
 
 No Windows, abra `Iniciar-Windows.bat`. No Ubuntu, execute `bash ./Iniciar-Ubuntu.sh` na pasta do projeto. Nos dois menus, selecione **Análise Forense** para abrir a coleta de evidências. A coleta ocorre no ambiente em que o processo é executado.
 
+Use a matriz para distinguir o que muda entre plataforma, modo e perfil, e para localizar os resultados no Traceback. [Matriz de cobertura](matriz-de-cobertura.md)
+
 Escolha o perfil, informe um nome como **Caso 123**, o examinador, o período e o caminho completo de exportação. Pressione Enter no destino para usar `output`. O manifesto e o relatório mantêm o nome original, e o nome da pasta usa uma versão adequada ao sistema de arquivos. **Completo** combina os perfis. **Acesso e autenticação** prioriza sessões, contas e logs de acesso. **Persistência e execução** prioriza processos, serviços, tarefas, registros de execução e mecanismos de inicialização. Se o sistema restringir alguma fonte, o manifesto registra a coleta como parcial e indica o que faltou.
 
 Use **[B] Voltar** nos campos, nas escolhas e na confirmação. Em um console interativo, **B** durante a coleta retorna à confirmação no próximo ponto seguro. O caso interrompido fica no destino, com estado `Cancelado` e os hashes dos arquivos gravados. Após concluir, o programa oferece abrir a pasta do caso e pergunta se deseja voltar ao menu inicial. A resposta **S** volta ao menu de modos quando a coleta foi iniciada por `Iniciar.bat`, ou ao menu de perfis quando foi iniciada diretamente com `LogHarvest.ps1`.
@@ -173,11 +175,23 @@ Na Análise Forense Completa, `01_volatile/evidencias-formatacao.json` registra 
 
 Uma conclusão explícita na fonte permite marcar a operação como **Confirmado**. A criação de um processo ou a data de instalação do Windows permanecem **Inconclusivo** para confirmar formatação. Disco, conta e horário são avaliados separadamente. A conta registrada pode ser de execução do processo ou da sessão, e a origem pode informar um horário sem fuso. O número de disco vem da evidência e não é deduzido pela letra atual do volume.
 
+Para saber quando o Windows em execução foi instalado, consulte **Inventário → Sistemas operacionais**. Use **Evidências de formatação** quando precisar investigar se um disco ou volume foi formatado. Uma reinstalação pode preservar partições existentes, e um pendrive ou volume de dados pode ser formatado sem alterar a data de instalação do Windows.
+
 Na Análise Forense, `01_volatile/armazenamento.json` registra os volumes locais montados e identifica volumes removíveis. `01_volatile/discos-presentes.json` registra os discos físicos visíveis, com identificação, barramento, tamanho e número de série quando disponíveis.
 
 `01_volatile/historico-armazenamento.json` reúne a primeira instalação, a última chegada e a última remoção que o Windows mantém nas propriedades PnP dos discos USB e SD/MMC identificados. As entradas conhecidas pelo Registro USBSTOR podem aparecer sem data. No intervalo do caso, a coleta também consulta o evento Segurança 6416 para discos reconhecidos, quando a auditoria e o acesso ao canal permitem. Esses registros têm fonte, horário e ID do registro quando disponíveis. As propriedades PnP representam marcos mantidos pelo Windows, com cobertura sujeita ao dispositivo e independente da janela de eventos.
 
 No NexusLog, o relatório apresenta os tipos **Unidades presentes** e **Histórico de armazenamento** na seção **Inventário**.
+
+## Proteção de endpoint, tráfego do firewall e SMB no Windows
+
+Na Análise Forense, os três perfis incluem estes inventários. Os arquivos de eventos e alterações de política do firewall continuam seguindo as seleções do catálogo.
+
+| Evidência | Arquivos e interpretação |
+| --- | --- |
+| Proteção de endpoint | `01_volatile/protecao-endpoint.json` registra eventos dos provedores reconhecidos no Windows, com horário UTC, canal, ID, `RecordId` e XML. A busca inclui BEST, Defender, Sophos, ESET, Trend Micro, Symantec, McAfee/Trellix, CrowdStrike, SentinelOne e Kaspersky quando seus provedores são reconhecidos. Arquivos do BEST são buscados nos diretórios previstos e em até quatro níveis de subpastas. O critério `FileWindow` seleciona arquivos criados até o fim da janela e modificados a partir do início. Arquivos selecionados são copiados inteiros e podem conter registros fora do período. Os logs preservados do BEST e do Sophos vão para `03_raw/artifacts/endpoint-logs/`. As referências aparecem em `01_volatile/protecao-endpoint-arquivos.json`. Caminhos inacessíveis são registrados em **Cobertura**. |
+| Tráfego do firewall | `01_volatile/trafego-firewall.json` registra as linhas interpretadas de `pfirewall.log` e dos caminhos locais configurados nos perfis, incluindo rotações `.old` disponíveis. A cópia inteira fica em `03_raw/artifacts/firewall-traffic/`. O inventário da janela usa o horário UTC indicado na fonte ou converte o horário local da estação. O coletor avisa quando o registro de conexões permitidas ou bloqueadas está desabilitado em um perfil e ainda consulta os arquivos existentes. A consulta usa o ActiveStore com fallback de leitura pelo `netsh`. |
+| Compartilhamentos SMB mapeados | `01_volatile/smb-saida-perfis.json` registra unidades salvas em `HKEY_USERS\<SID>\Network` e em cópias temporárias do Registro de perfis desconectados. O SID identifica o perfil e `RegistrySource` indica a forma de leitura. Mapeamento salvo não comprova conexão ativa. Perfil inacessível fica registrado nas etapas do caso. |
 
 ## Cobertura dos artefatos complementares
 

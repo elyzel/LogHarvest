@@ -14,6 +14,7 @@ namespace LogHarvest
         private const uint NoMoreItems = 259;
         private const uint StringValue = 1;
         private const uint ExpandableStringValue = 2;
+        private const uint DwordValue = 4;
 
         [DllImport("advapi32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
         public static extern int RegLoadAppKeyW(string file, out SafeRegistryHandle key, int access, int options, int reserved);
@@ -46,6 +47,19 @@ namespace LogHarvest
 
         public static IEnumerable<Dictionary<string, string>> ReadOfflineUninstall(string file)
         {
+            return ReadOfflineKeys(file, new[] {
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+            }, new[] { "DisplayName", "DisplayVersion", "Publisher", "InstallDate" });
+        }
+
+        public static IEnumerable<Dictionary<string, string>> ReadOfflineNetwork(string file)
+        {
+            return ReadOfflineKeys(file, new[] { "Network" }, new[] { "RemotePath", "ProviderName", "ProviderType" });
+        }
+
+        private static IEnumerable<Dictionary<string, string>> ReadOfflineKeys(string file, string[] branches, string[] values)
+        {
             // The offline library does not replay transaction logs.
             using (var reader = new BinaryReader(File.OpenRead(file)))
             {
@@ -62,10 +76,10 @@ namespace LogHarvest
             Check(OROpenHive(file, out hive));
             try
             {
-                foreach (var prefix in new[] { @"Software", @"Software\WOW6432Node" })
+                foreach (string branch in branches)
                 {
-                    IntPtr uninstall;
-                    uint status = OROpenKey(hive, prefix + @"\Microsoft\Windows\CurrentVersion\Uninstall", out uninstall);
+                    IntPtr parent;
+                    uint status = OROpenKey(hive, branch, out parent);
                     if (status == FileNotFound)
                         continue;
                     Check(status);
@@ -75,42 +89,42 @@ namespace LogHarvest
                         for (uint index = 0; ; index++)
                         {
                             uint length = (uint)name.Capacity;
-                            status = OREnumKey(uninstall, index, name, ref length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                            status = OREnumKey(parent, index, name, ref length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
                             if (status == NoMoreItems)
                                 break;
                             Check(status);
                             string subkey = name.ToString();
-                            string displayName = ReadString(uninstall, subkey, "DisplayName");
-                            if (String.IsNullOrWhiteSpace(displayName))
+                            string primaryValue = ReadValue(parent, subkey, values[0]);
+                            if (String.IsNullOrWhiteSpace(primaryValue))
                                 continue;
-                            yield return new Dictionary<string, string>
-                            {
-                                { "DisplayName", displayName },
-                                { "DisplayVersion", ReadString(uninstall, subkey, "DisplayVersion") },
-                                { "Publisher", ReadString(uninstall, subkey, "Publisher") },
-                                { "InstallDate", ReadString(uninstall, subkey, "InstallDate") }
-                            };
+                            var entry = new Dictionary<string, string> { { "KeyName", subkey }, { values[0], primaryValue } };
+                            for (int field = 1; field < values.Length; field++)
+                                entry.Add(values[field], ReadValue(parent, subkey, values[field]));
+                            yield return entry;
                         }
                     }
-                    finally { ORCloseKey(uninstall); }
+                    finally { ORCloseKey(parent); }
                 }
             }
             finally { ORCloseHive(hive); }
         }
 
-        private static string ReadString(IntPtr key, string subkey, string value)
+        private static string ReadValue(IntPtr key, string subkey, string value)
         {
             uint type, length = 0;
             uint status = ORGetValue(key, subkey, value, out type, null, ref length);
             if (status == FileNotFound)
                 return null;
             Check(status);
-            if (type != StringValue && type != ExpandableStringValue)
+            bool providerType = value == "ProviderType" && type == DwordValue && length == sizeof(uint);
+            if (type != StringValue && type != ExpandableStringValue && !providerType)
                 return null;
             // Leave room for a terminator when the stored string omitted it.
             var data = new byte[checked((int)length + sizeof(char))];
             length = (uint)data.Length;
             Check(ORGetValue(key, subkey, value, out type, data, ref length));
+            if (providerType)
+                return BitConverter.ToUInt32(data, 0).ToString(System.Globalization.CultureInfo.InvariantCulture);
             return Encoding.Unicode.GetString(data, 0, (int)length).TrimEnd('\0');
         }
 

@@ -47,6 +47,21 @@ Nas duas modalidades forenses do Windows houve 159 eventos a menos no PowerShell
 
 A contagem e o SHA-256 do CSV ou do JSON consolidado ficaram estáveis dentro de cada série. Todos os arquivos que constavam nas somas do pacote foram conferidos. A Completa do Windows e os casos forenses ficaram parciais nos ambientes testados. Alguns itens do histórico da coleta, como arquivos forenses individuais e exportações do navegador, registram estado e contagem sem temporizador próprio. O relatório mostra o tempo agregado dessas fases.
 
+### Repetição após a cobertura adicional do Ubuntu
+
+Medição sem elevação em Ubuntu 24.04.3 no WSL2 com PowerShell 7.7.1. Cada modo teve três repetições, com a janela de 12h55 a 13h20 UTC em 29/12/2026 e `MaxEvents = 0`.
+
+| Modo | Linha de base | Após a ampliação | Eventos por execução |
+| --- | ---: | ---: | ---: |
+| Específica | 3,067 s | 2,433 s | 558 |
+| Completa | 0,910 s | 0,724 s | 928 |
+| Análise | 35,412 s | 43,564 s | 558 |
+| Triagem | 20,588 s | 15,460 s | 558 |
+
+Os hashes dos CSVs e dos eventos consolidados coincidiram com a linha de base anterior. Cada pacote da Análise teve 92 arquivos verificados. As três rodadas da Análise levaram de 37,756 s a 48,534 s. Trata-se de uma medição em ambiente vivo, com fontes adicionais e inventários do momento da execução. A variação de tempo entre as duas séries não isola o custo da cobertura nem comprova ganho de desempenho.
+
+O manifesto registrou NAT como sem permissão na sessão comum. A execução isolada como root retornou oito linhas de NAT e identificou o processo dono em quatro de nove sockets. BEST, Nginx e os serviços VPN não estavam instalados nesse WSL. O teste sintético verificou includes do Nginx, a projeção de logs, a exclusão de segredos e o teto de eventos. [Roteiro para testar numa máquina com o serviço instalado](verificacao.md#cobertura-de-serviços-e-configurações-no-ubuntu)
+
 ## Arquitetura e fluxo atual
 
 | Componente | Responsabilidade e dependências |

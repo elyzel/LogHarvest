@@ -106,6 +106,22 @@ Em uma sessão gráfica do Ubuntu 24.04, prepare uma pasta de teste com nome que
 
 Teste também com root sem `SUDO_USER` ou sem sessão gráfica. Após **S**, confira se o terminal mostra o caminho absoluto. Para testar a confirmação de acesso, use um destino descartável de root com modo `0700` sob uma pasta acessível ao usuário. Pressione **Enter** e confira com `stat` se o proprietário continua sendo root. Repita com **S** e confira o proprietário do destino e de um arquivo dentro dele para verificar o alcance da alteração.
 
+### Cobertura de serviços e configurações no Ubuntu
+
+Na raiz do projeto, execute o teste com dados sintéticos e gere um pacote no Ubuntu 24.04. O teste verifica includes com links e ciclos no Nginx, filtragem de segredos nos logs, o teto de eventos e a leitura de origens APT. Para confirmar BEST, Nginx ou VPN em operação, execute a coleta em uma máquina em que o serviço já esteja instalado.
+
+```bash
+pwsh -NoProfile -File ./tools/Test-UbuntuCoverage.ps1
+destino="$(mktemp -d)"
+sudo bash ./Iniciar-Ubuntu.sh --sem-instalar -Depth Full -Profile Full \
+  -CaseId VALIDACAO-UBUNTU -Examiner Validacao -Period Last24Hours \
+  -MaxEvents 100 -OutputPath "$destino" -NoMenu
+cd "$destino"/CASE-VALIDACAO-UBUNTU_*
+sudo sha256sum -c 00_manifest/SHA256SUMS.txt
+```
+
+Confira os estados das fontes em `00_manifest/case.json` e os arquivos em `01_volatile`. Uma fonte sem registros, um arquivo inexistente e um erro de permissão devem ser avaliados junto das mensagens do manifesto. Para conferir a leitura pelo Traceback, compacte o conteúdo da pasta do caso em um ZIP e selecione **Importar do LogHarvest**. Veja **Cobertura** para os estados e **Inventário** para os dados disponíveis. [Fontes e perfis](coleta-forense.md#cobertura-adicional-no-ubuntu)
+
 ### Histórico de navegação
 
 Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt`. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)

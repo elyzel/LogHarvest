@@ -219,6 +219,26 @@ No Ubuntu, `package-integrity` mostra o tempo decorrido de `dpkg -V`. A etapa te
 
 No Ubuntu, o inventário de rede registra os endereços das interfaces e os pontos local e remoto dos sockets. O histórico de armazenamento USB usa o journal do kernel no período selecionado. A remoção é associada à conexão quando o journal conserva uma identificação de armazenamento na mesma porta USB e na mesma inicialização. Conexões fora do período e dispositivos sem mensagem identificável podem ficar sem histórico.
 
+### Cobertura adicional no Ubuntu
+
+Os inventários abaixo são publicados em `01_volatile/<fonte>.json`, constam no manifesto e entram nos hashes SHA-256 do pacote. O perfil **Completo** inclui todas as linhas. A Triagem conserva o inventário de sockets que já fazia parte dela.
+
+| Fonte | Perfil além de Completo | Dados preservados |
+| --- | --- | --- |
+| `user-rc` | Persistência | Metadados de arquivos terminados em `rc` no nível inicial dos perfis locais, inclusive nomes ocultos. |
+| `sysv-startup` | Persistência | Metadados de scripts em `/etc/init.d` e entradas de `/etc/rc*.d`, com o destino dos links sem segui-los. |
+| `hosts` | Acesso | Metadados de `/etc/hosts*` e pares de endereço e nomes interpretados de `/etc/hosts`. Comentários ficam fora da exportação. |
+| `conexoes` | Acesso e Persistência | Sockets TCP e UDP, com o campo `Process` quando o `ss -p` tem acesso ao dono. |
+| `bitdefender-best` | Acesso | Registros categorizados do agente `bdsecd` no journal e de logs em `/opt/bitdefender-security-tools/var/log` quando esse diretório existe. A presença da instalação é verificada em `/opt/bitdefender-security-tools`. [Raiz da instalação BEST](https://www.bitdefender.com/business/support/en/77212-90394-use-the-support-tool-log.html) · [Diretório documentado para Security Containers](https://www.bitdefender.com/business/support/en/77211-157517-security-containers.html) |
+| `firewall-iptables-nat` | Acesso | Regras de `iptables -t nat -S`, com comentários omitidos. A leitura depende do binário e dos privilégios locais. |
+| `apt-sources` | Persistência | Metadados de `/etc/apt/sources.list` e arquivos `.list` e `.sources` em `sources.list.d`. Exporta esquema e host dos repositórios HTTP, HTTPS e FTP. |
+| `nginx-configured-logs` | Acesso | Destinos locais de `access_log` e `error_log`, inclusive arquivos alcançados por `include`. Exporta metadados dos arquivos, horário, severidade ou código HTTP dos formatos reconhecidos. [Diretivas do Nginx](https://nginx.org/en/docs/ngx_core_module.html) · [Logs de acesso](https://nginx.org/en/docs/http/ngx_http_log_module.html) |
+| `vpn-openvpn`, `vpn-wireguard` e `vpn-ipsec` | Acesso | Journal das unidades de serviço, mensagens do kernel para WireGuard e logs em caminhos convencionais de `/var/log`. Exporta horário, referência e categoria do evento. |
+
+Arquivos `*rc`, scripts SysV, listas APT e mensagens de serviços podem conter senhas, tokens ou outros segredos. Os coletores novos exportam os campos descritos na tabela. As origens APT perdem usuário, senha, caminho e consulta da URL. Configurações de VPN, chaves privadas, conteúdo do Support Tool do BEST e texto livre de logs ficam fora das fontes novas. As fontes de logs preexistentes ainda podem preservar texto integral conforme o critério já documentado.
+
+A descoberta do Nginx usa o arquivo e o prefixo da compilação, com os padrões do Ubuntu quando necessário. Também considera `-c` e o prefixo absoluto de `-p` quando aparecem no título do processo mestre. Ela lê os `include` sem executar `nginx -T`. Destinos com variáveis, syslog e stderr ficam fora da leitura direta de arquivos. Uma instância com argumentos de inicialização não visíveis à coleta pode exigir verificação manual. Logs com formato de data desconhecido aparecem apenas pelos metadados dos arquivos disponíveis. Nas fontes novas de logs, o teto de eventos é aplicado por inventário, preservando os metadados dos arquivos.
+
 ### Conferir os hashes
 
 No Windows, abra o PowerShell dentro da pasta do caso e execute:

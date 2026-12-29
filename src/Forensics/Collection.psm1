@@ -289,6 +289,7 @@ function Invoke-ForensicCollection {
                 if ($collector.ContainsKey('ReportsProgress') -and $warnings.Count) { $stageState = 'Partial' }
                 Write-CaseJson -Path (Join-Path $volatile "$($collector.Key).json") -Value $snapshot
                 $detail = "$stageCount item(ns)"
+                if (-not $stageCount -and $collector.ContainsKey('EmptyDetail')) { $detail = $collector.EmptyDetail }
                 if ($snapshot.ContainsKey('Method')) { $method = $snapshot.Method; $detail += " via $method" }
                 $status = if ($stageCount) { 'Concluído' } else { 'Vazio' }
                 Add-CaseStep $metadata $log 'Voláteis' $collector.Key $status $detail -Files "01_volatile/$($collector.Key).json"

@@ -1,5 +1,7 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'UbuntuCoverage.psm1')
+Import-Module (Join-Path $PSScriptRoot '../UserProfiles.psm1')
 
 function Invoke-UbuntuInventory {
     <#
@@ -216,6 +218,124 @@ function Get-UbuntuRemovableStorageHistory {
     else { $observations }
 }
 
+function Get-UbuntuObservedLogFiles {
+    param([string]$Service, [string[]]$Paths, [psobject]$Range, [switch]$Nginx)
+
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in $Paths) {
+        $files = @(Get-UbuntuCoverageLogFile $path)
+        if (-not $files.Count -and $Nginx) { Write-Warning "Log configurado não localizado ou ilegível: '$path'." }
+        foreach ($file in $files) {
+            if (-not $seen.Add($file.FullName)) { continue }
+            [pscustomobject]@{
+                Name = $Service; Source = 'File'; Path = $file.FullName
+                TimeCreatedUtc = $null; Length = $file.Length; LastWriteUtc = $file.LastWriteTimeUtc.ToString('o')
+            }
+            try {
+                foreach ($event in Get-UbuntuFileEvent -File $file -Range $Range -Nginx:$Nginx) {
+                    [pscustomobject]@{
+                        Name = $Service; Source = 'File'; Path = $file.FullName
+                        TimeCreatedUtc = $event.TimeCreated.ToString('o'); RecordId = $event.RecordId
+                        EventKind = if ($event.Id) { 'HttpResponse' } else { Get-UbuntuServiceEventKind $event.Message }
+                        HttpStatus = $event.Id; Level = $event.Level
+                    }
+                }
+            }
+            catch [System.Management.Automation.PipelineStoppedException] { throw }
+            catch { Write-Warning "Não foi possível ler o log de $Service em '$($file.FullName)'." }
+        }
+    }
+}
+
+function Limit-UbuntuObservedLog {
+    param([object[]]$Rows, [int]$MaxEvents)
+
+    $Rows | Where-Object { -not $_.TimeCreatedUtc }
+    $events = @($Rows | Where-Object TimeCreatedUtc | Sort-Object TimeCreatedUtc -Stable)
+    if ($MaxEvents -gt 0) { $events | Select-Object -Last $MaxEvents }
+    else { $events }
+}
+
+function Get-UbuntuBestLog {
+    param([psobject]$Range, [int]$MaxEvents)
+
+    $install = '/opt/bitdefender-security-tools'
+    if (-not (Get-ForensicPathAttributes $install)) { return }
+    $directory = Join-Path $install 'var/log'
+    $paths = @(Get-UbuntuCoverageFile $directory '*.log*' | ForEach-Object {
+        if ($_.Name -match '^(?<name>.+\.log)(?:\.\d+(?:\.gz)?)?$') { Join-Path $directory $Matches.name }
+    } | Select-Object -Unique)
+    $rows = @(
+        Get-UbuntuServiceJournal 'Bitdefender BEST' @('SYSLOG_IDENTIFIER=bdsecd','+','_COMM=bdsecd') $Range $MaxEvents
+        Get-UbuntuObservedLogFiles 'Bitdefender BEST' $paths $Range
+    )
+    Limit-UbuntuObservedLog $rows $MaxEvents
+}
+
+function Get-UbuntuNginxLog {
+    param([psobject]$Range, [int]$MaxEvents)
+
+    $configuration = '/etc/nginx/nginx.conf'
+    $prefix = '/usr/share/nginx'
+    $nginx = Get-Command nginx -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($nginx) {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $build = (& $nginx.Source '-V' 2>&1 | ForEach-Object ToString) -join ' '
+        if ($LASTEXITCODE -eq 0) {
+            if ($build -match '--conf-path=(/[^\s'']+)') { $configuration = $Matches[1] }
+            if ($build -match '--prefix=(/[^\s'']+)') { $prefix = $Matches[1] }
+        }
+    }
+    $masters = @(if ($nginx) {
+        & /usr/bin/ps -C nginx -o args= 2>$null | Where-Object { $_ -match '^nginx:\s+master process\s' }
+    })
+    if (-not $masters.Count) { $masters = @('') }
+    $paths = @(foreach ($master in $masters) {
+        $currentPrefix = $prefix
+        if ($master -match '(?:^|\s)-p\s+(?<path>"[^"]+"|''[^'']+''|\S+)') {
+            $value = $Matches.path.Trim([char]34,[char]39)
+            if ([IO.Path]::IsPathFullyQualified($value)) { $currentPrefix = $value }
+        }
+        $currentConfig = $configuration
+        if ($master -match '(?:^|\s)-c\s+(?<path>"[^"]+"|''[^'']+''|\S+)') {
+            $currentConfig = [IO.Path]::GetFullPath($Matches.path.Trim([char]34,[char]39), $currentPrefix)
+        }
+        if (Get-ForensicPathAttributes $currentConfig) {
+            Get-UbuntuNginxLogPath -Configuration $currentConfig -Prefix $currentPrefix
+        }
+        elseif ($master) { Write-Warning "Configuração indicada pelo processo Nginx não localizada: '$currentConfig'." }
+    })
+    $paths = @($paths | Select-Object -Unique)
+    $rows = @(Get-UbuntuObservedLogFiles 'Nginx' $paths $Range -Nginx)
+    Limit-UbuntuObservedLog $rows $MaxEvents
+}
+
+function Get-UbuntuVpnLog {
+    param([ValidateSet('OpenVPN','WireGuard','IPsec')][string]$Service, [psobject]$Range, [int]$MaxEvents)
+
+    $name = $Service.ToLowerInvariant()
+    $paths = @("/var/log/$name.log")
+    $paths += @(Get-UbuntuCoverageFile "/var/log/$name" '*.log*' | ForEach-Object {
+        if ($_.Name -match '^(?<name>.+\.log)(?:\.\d+(?:\.gz)?)?$') { Join-Path $_.DirectoryName $Matches.name }
+    } | Select-Object -Unique)
+    $units = switch ($Service) {
+        'OpenVPN' { '--unit=openvpn*.service' }
+        'WireGuard' { '--unit=wg-quick@*.service' }
+        'IPsec' {
+            '--unit=strongswan*.service'; '--unit=ipsec.service'; '--unit=libreswan.service'
+            $paths += '/var/log/strongswan.log','/var/log/charon.log'
+        }
+    }
+    $rows = @(
+        Get-UbuntuServiceJournal $Service $units $Range $MaxEvents
+        if ($Service -eq 'WireGuard') {
+            Get-UbuntuServiceJournal $Service @('_TRANSPORT=kernel','--grep=^wireguard:') $Range $MaxEvents
+        }
+        Get-UbuntuObservedLogFiles $Service $paths $Range
+    )
+    Limit-UbuntuObservedLog $rows $MaxEvents
+}
+
 function Get-UbuntuForensicCollector {
     <#
     .SYNOPSIS
@@ -336,6 +456,37 @@ function Get-UbuntuForensicCollector {
         param($Range,$MaxEvents,[scriptblock]$OnProgress)
         Get-UbuntuPackageIntegrity -OnProgress $OnProgress
     } }
+    @{ Key = 'user-rc'; Profiles = @('Persistence'); EmptyDetail = 'Nenhum arquivo *rc localizado nos perfis acessíveis.'; Read = { Get-UbuntuUserRc } }
+    @{ Key = 'sysv-startup'; Profiles = @('Persistence'); EmptyDetail = 'Nenhum script ou link SysV localizado.'; Read = { Get-UbuntuSysVStartup } }
+    @{ Key = 'hosts'; Profiles = @('Access'); EmptyDetail = 'Nenhum arquivo /etc/hosts* localizado.'; Read = { Get-UbuntuHosts } }
+    @{ Key = 'bitdefender-best'; Profiles = @('Access'); EmptyDetail = 'Instalação do BEST ou logs do agente não encontrados.'; Read = {
+        param($Range,$MaxEvents)
+        Get-UbuntuBestLog $Range $MaxEvents
+    } }
+    @{ Key = 'firewall-iptables-nat'; Profiles = @('Access'); EmptyDetail = 'iptables indisponível ou sem regras NAT na tabela consultada.'; Read = {
+        if (Get-Command iptables -CommandType Application -ErrorAction SilentlyContinue) {
+            Invoke-UbuntuInventory 'iptables' @('-t','nat','-S') | ForEach-Object {
+                $_ -replace ' --comment (?:"(?:[^"\\]|\\.)*"|\S+)', ' --comment "[omitido]"'
+            }
+        }
+    } }
+    @{ Key = 'apt-sources'; Profiles = @('Persistence'); EmptyDetail = 'Nenhuma lista APT encontrada nos caminhos previstos.'; Read = { Get-UbuntuAptSources } }
+    @{ Key = 'nginx-configured-logs'; Profiles = @('Access'); EmptyDetail = 'Configuração do Nginx ou logs locais não encontrados.'; Read = {
+        param($Range,$MaxEvents)
+        Get-UbuntuNginxLog $Range $MaxEvents
+    } }
+    @{ Key = 'vpn-openvpn'; Profiles = @('Access'); EmptyDetail = 'Sem logs OpenVPN nos arquivos e no journal acessíveis.'; Read = {
+        param($Range,$MaxEvents)
+        Get-UbuntuVpnLog OpenVPN $Range $MaxEvents
+    } }
+    @{ Key = 'vpn-wireguard'; Profiles = @('Access'); EmptyDetail = 'Sem logs WireGuard nos arquivos e no journal acessíveis.'; Read = {
+        param($Range,$MaxEvents)
+        Get-UbuntuVpnLog WireGuard $Range $MaxEvents
+    } }
+    @{ Key = 'vpn-ipsec'; Profiles = @('Access'); EmptyDetail = 'Sem logs IPsec nos arquivos e no journal acessíveis.'; Read = {
+        param($Range,$MaxEvents)
+        Get-UbuntuVpnLog IPsec $Range $MaxEvents
+    } }
     foreach ($firewall in 'ufw','iptables','nft') {
         if (-not (Get-Command $firewall -CommandType Application -ErrorAction SilentlyContinue)) { continue }
         $arguments = switch ($firewall) { 'ufw' { 'status','verbose' }; 'iptables' { '-S' }; 'nft' { 'list','ruleset' } }
@@ -432,7 +583,8 @@ function Get-UbuntuFileEvent {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][IO.FileInfo]$File,
-        [Parameter(Mandatory)][psobject]$Range
+        [Parameter(Mandatory)][psobject]$Range,
+        [switch]$Nginx
     )
 
     $stream = [IO.File]::Open($File.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
@@ -450,7 +602,18 @@ function Get-UbuntuFileEvent {
             $lineNumber++
             $date = [datetimeoffset]::MinValue
             $message = $line
-            if ($line -match '^(?:Start-Date:\s+)?(?<stamp>\d{4}-\d\d-\d\d(?:T|\s+)\d\d:\d\d:\d\d(?:[.]\d+)?(?:Z|[-+]\d\d:\d\d)?)\s*(?<body>.*)$') {
+            $eventId = $null
+            $level = ''
+            if ($Nginx -and $line -match '^\S+\s+\S+\s+\S+\s+\[(?<stamp>\d{1,2}/[A-Za-z]{3}/\d{4}:\d\d:\d\d:\d\d [+-]\d{4})\]\s+"(?:[^"\\]|\\.)*"\s+(?<code>[1-5]\d\d)(?:\s|$)') {
+                $stamp = $Matches.stamp -replace '([+-]\d{2})(\d{2})$','$1:$2'
+                if (-not [datetimeoffset]::TryParseExact($stamp,'d/MMM/yyyy:HH:mm:ss zzz',$invariant,[Globalization.DateTimeStyles]::None,[ref]$date)) { continue }
+                $eventId = [int]$Matches.code
+            }
+            elseif ($Nginx -and $line -match '^(?<stamp>\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \[(?<level>emerg|alert|crit|error|warn|notice|info|debug)\]') {
+                if (-not [datetimeoffset]::TryParseExact($Matches.stamp,'yyyy/MM/dd HH:mm:ss',$invariant,[Globalization.DateTimeStyles]::AssumeLocal,[ref]$date)) { continue }
+                $level = $Matches.level
+            }
+            elseif ($line -match '^(?:Start-Date:\s+)?(?<stamp>\d{4}-\d\d-\d\d(?:T|\s+)\d\d:\d\d:\d\d(?:[.]\d+)?(?:Z|[-+]\d\d:\d\d)?)\s*(?<body>.*)$') {
                 $stamp = $Matches.stamp -replace '\s+', ' '
                 $body = $Matches.body
                 if (-not [datetimeoffset]::TryParse($stamp,$invariant,[Globalization.DateTimeStyles]::AssumeLocal,[ref]$date)) { continue }
@@ -473,7 +636,7 @@ function Get-UbuntuFileEvent {
                 if ($Matches.ContainsKey(2)) { $date = $date.AddTicks([long]($Matches[2].PadRight(7,'0'))) }
             }
             if ($date -eq [datetimeoffset]::MinValue -or $date.UtcDateTime -lt $start -or $date.UtcDateTime -gt $end) { continue }
-            [pscustomobject]@{ TimeCreated = $date.UtcDateTime; LogName = $File.FullName; Id = $null; RecordId = $lineNumber; Level = ''; ProviderName = ''; MachineName = [Environment]::MachineName; UserId = ''; Message = $message }
+            [pscustomobject]@{ TimeCreated = $date.UtcDateTime; LogName = $File.FullName; Id = $eventId; RecordId = $lineNumber; Level = $level; ProviderName = ''; MachineName = [Environment]::MachineName; UserId = ''; Message = $message }
         }
     }
     finally {

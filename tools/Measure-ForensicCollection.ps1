@@ -1,21 +1,101 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ProjectRoot,
     [ValidateRange(3, 100)][int]$Runs = 3,
     [datetime]$Start = [datetime]'2026-12-07',
     [datetime]$End = [datetime]'2026-12-14',
-    [ValidateRange(1, 2147483647)][int]$MaxEvents = 25,
-    [ValidateSet('Full','Triage')][string]$Depth = 'Full'
+    [ValidateRange(0, 2147483647)][int]$MaxEvents = 25,
+    [ValidateSet('Full','Triage')][string]$Depth = 'Full',
+    [switch]$Operational,
+    [string]$OutputPath
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-    throw 'This benchmark uses the native Windows System channel.'
-}
-
 if (-not $ProjectRoot) { $ProjectRoot = Join-Path $PSScriptRoot '..' }
 $repo = (Resolve-Path -LiteralPath $ProjectRoot).Path
+$isWindowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+if ($Operational) {
+    if ($Start -ge $End -or -not $OutputPath) { throw 'Specify a valid Start, End and OutputPath.' }
+    $platform = if ($isWindowsHost) { 'Windows' } else { 'Ubuntu' }
+    $collection = Join-Path $repo 'src/Forensics/Collection.psm1'
+    Import-Module $collection -Force
+    $output = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)).FullName
+    $startUtc = $Start.ToUniversalTime()
+    $endUtc = $End.ToUniversalTime()
+    $range = if ($isWindowsHost) {
+        [pscustomobject]@{ Start = $startUtc.ToLocalTime(); End = $endUtc.ToLocalTime() }
+    }
+    else { [pscustomobject]@{ Start = $startUtc; End = $endUtc } }
+    $segments = @(
+        @{ Name = 'File artifacts'; Start = '$artifactCount = 0'; End = 'Save-CaseHarvestSteps $history $metadata $stepStart -Method ''Cópia de arquivos''' }
+        @{ Name = 'Browser reading'; Start = '$visits = @()'; End = '$metadata.BrowserVisitCount = ' }
+        @{ Name = 'Browser export'; Start = '$metadata.BrowserVisitCount = '; End = 'Save-CaseHarvestSteps $history $metadata $stepStart -Method ''SQLite''' }
+        @{ Name = 'Log coverage'; Start = '$coverageStart = '; End = 'Save-CaseHarvestSteps $history $metadata $coverageStart ' }
+        @{ Name = 'Password change audit'; Start = '$audit = Get-PasswordChangeAudit'; End = 'Save-CaseHarvestSteps $history $metadata $stepStart -Method ''Correlação de eventos'' -TimeCriterion' }
+        @{ Name = 'Consolidated export'; Start = '$metadata.EventCount = $ordered.Count'; End = 'Save-CaseHarvestSteps $history $metadata $stepStart -Method ''Consolidação de eventos''' }
+        @{ Name = 'Indicators'; Start = '$indicators = @(foreach'; End = '$metadata.Status = ''Concluído''' }
+        @{ Name = 'Package hashes'; Start = '$hashes = foreach'; End = '[IO.File]::Move($hashTempPath,$hashPath)' }
+    )
+    $frequency = [Diagnostics.Stopwatch]::Frequency
+    $breakpoints = [Collections.Generic.List[object]]::new()
+    $timestamps = @{}
+    try {
+        foreach ($segment in $segments) {
+            foreach ($side in 'Start','End') {
+                $anchor = $segment[$side]
+                if ($timestamps.ContainsKey($anchor)) { continue }
+                $matches = @(Select-String -LiteralPath $collection -Pattern ('^\s*' + [regex]::Escape($anchor)))
+                if ($matches.Count -ne 1) { throw "Expected one timing point for '$anchor', found $($matches.Count)." }
+                $timestamps[$anchor] = [Collections.Generic.List[long]]::new()
+                $action = { $timestamps[$anchor].Add([Diagnostics.Stopwatch]::GetTimestamp()) }.GetNewClosure()
+                $breakpoints.Add((Set-PSBreakpoint -Script $collection -Line $matches[0].LineNumber -Action $action))
+            }
+        }
+        $samples = @(for ($run = 1; $run -le $Runs; $run++) {
+            foreach ($points in $timestamps.Values) { $points.Clear() }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $case = Invoke-ForensicCollection -Platform $platform -Profile Full -Depth $Depth -CaseId "BENCH-$Depth-$run" -Examiner Benchmark -Range $range -Directory $output -MaxEvents $MaxEvents -Silent
+            $timer.Stop()
+            $manifest = Get-Content -LiteralPath (Join-Path $case.Path '00_manifest/case.json') -Raw | ConvertFrom-Json
+            $history = @(Get-Content -LiteralPath (Join-Path $case.Path $manifest.HarvestHistory) -Encoding UTF8 | ForEach-Object { ConvertFrom-Json $_ })
+            $phases = @(foreach ($segment in $segments) {
+                $begin = $timestamps[$segment.Start]
+                $finish = $timestamps[$segment.End]
+                if ($begin.Count -ne $finish.Count -or $begin.Count -gt 1) { throw "Invalid timing for '$($segment.Name)'." }
+                if ($begin.Count) {
+                    [pscustomobject]@{ Phase = $segment.Name; Ms = 1000 * ($finish[0] - $begin[0]) / $frequency }
+                }
+            })
+            $historyRows = @($history | Select-Object phase,sourceKey,status,recordCount,durationMs)
+            $eventDigest = (Get-FileHash -LiteralPath (Join-Path $case.Path '02_events/events.json')).Hash
+            $hashCount = 0
+            foreach ($line in (Get-Content -LiteralPath $case.HashFile -Encoding UTF8)) {
+                $hash, $file = $line -split '  ', 2
+                if ((Get-FileHash -LiteralPath (Join-Path $case.Path $file)).Hash -ne $hash) {
+                    throw 'An output checksum differs from the manifest.'
+                }
+                $hashCount++
+            }
+            [pscustomobject]@{
+                Run = $run; DurationMs = $timer.Elapsed.TotalMilliseconds; Status = $case.Status
+                Records = $case.EventCount; PeakProcessBytes = (Get-Process -Id $PID).PeakWorkingSet64
+                EventSha256 = $eventDigest; VerifiedFiles = $hashCount; LedgerMs = $manifest.HarvestWriteMs
+                Sources = $historyRows; Phases = $phases
+            }
+        })
+        [pscustomobject]@{
+            PowerShell = $PSVersionTable.PSVersion.ToString(); Platform = $platform; Depth = $Depth; Profile = 'Full'
+            StartUtc = $startUtc.ToString('o'); EndUtc = $endUtc.ToString('o'); Limit = $MaxEvents; Samples = $samples
+        } | ConvertTo-Json -Depth 7
+    }
+    finally { foreach ($breakpoint in $breakpoints) { Remove-PSBreakpoint -Breakpoint $breakpoint } }
+    return
+}
+
+if (-not $isWindowsHost -or $MaxEvents -eq 0 -or $OutputPath) {
+    throw 'The controlled benchmark uses the Windows System channel and needs a positive limit. OutputPath requires Operational.'
+}
 Import-Module (Join-Path $repo 'src/Forensics/Providers/Provider.Windows.psm1')
 $import = Import-Module (Join-Path $repo 'src/Forensics/Collection.psm1') -PassThru -Force
 & $import {

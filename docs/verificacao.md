@@ -55,6 +55,28 @@ Execute os scripts nos dois PowerShells do Windows. O primeiro usa fontes contro
 
 `-Native` consulta o log System, verifica a publicação de TXT e EVTX numa pasta temporária em `output` e exercita `All` com uma janela histórica vazia. Os resultados e os cenários pendentes estão em [Diagnóstico técnico](diagnostico.md).
 
+### Linha de base operacional
+
+Use os mesmos instantes e o mesmo limite para todos os modos. O exemplo usa o intervalo de 29 de dezembro de 2026, de 12h55 a 13h20 UTC. O valor zero representa uma consulta sem teto e permite comparar com a extração comum no Ubuntu, que só oferece esse comportamento. Os inventários forenses continuam retratando o momento da aquisição e os artefatos brutos seguem o critério próprio de cada fonte.
+
+```powershell
+$janela = @{
+    Start = [datetimeoffset]::Parse('2026-12-29T12:55:00Z').UtcDateTime
+    End = [datetimeoffset]::Parse('2026-12-29T13:20:00Z').UtcDateTime
+    MaxEvents = 0
+    Runs = 3
+    Operational = $true
+    OutputPath = './output/linha-de-base'
+}
+./tools/Measure-EventQuery.ps1 @janela
+./tools/Measure-ForensicCollection.ps1 @janela -Depth Full
+./tools/Measure-ForensicCollection.ps1 @janela -Depth Triage
+```
+
+A extração mede Rápida e Específica com Sistema e Aplicação no Windows e Completa com `All`. No Ubuntu, mede Específica com os quatro grupos do catálogo e Completa com `All`. A coleta forense usa o perfil Completo nos dois níveis e preserva todos os coletores do modo. Os comandos retornam relatórios JSON e deixam as saídas no destino informado. Use um destino local com acesso restrito para conservar os pacotes de teste.
+
+Compare as medianas de três repetições por modo, mantendo a conta, a versão do PowerShell, os filtros, a unidade de destino e o intervalo. Os pontos de medição ficam nos scripts `Measure-*` e não fazem parte do fluxo normal de coleta. Os tempos de consulta incluem as fases internas mostradas no relatório, portanto não some tempo de consulta com descoberta, leitura de canais ou ordenação. No caso forense, as linhas de `Sources` vêm do histórico do pacote. Duração nula indica que o histórico não registrou tempo para aquela linha. As fases suplementares mostram tempos agregados para artefatos, navegador e fechamento. O pico de memória é acumulado no processo e deve ser comparado em processos novos sob a mesma sequência de execução.
+
 ## Coleta forense
 
 Para verificar a cobertura de uma execução, compare o modo, o perfil e a plataforma com a [matriz de cobertura](matriz-de-cobertura.md). No Windows, execute `tools/Test-WindowsSecurityLogs.ps1` em Windows PowerShell 5.1 e PowerShell 7 para testar o parser do firewall e conferir a preservação de arquivos brutos por hash. Execute `tools/Test-WindowsSoftwareInventory.ps1` nos dois para testar softwares e mapeamentos SMB de um perfil offline sem alterar o hive de origem. Os testes usam dados sintéticos. A cobertura dos logs reais do BEST depende da instalação e configuração do agente na estação.

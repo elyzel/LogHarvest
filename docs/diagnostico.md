@@ -6,6 +6,47 @@ Base da revisão: commit `a8a05f1`. O laboratório local é Windows, com Windows
 
 A prioridade é preservar os resultados disponíveis quando uma fonte falha. No Windows PowerShell 5.1, reproduzi a interrupção de `All` por `NoMatchingEventsFound`. A consulta não chegou ao exportador TXT. No PowerShell 7, a mesma janela histórica retornou zero registros e um aviso de disponibilidade. Esta é uma falha de confiabilidade observada. Os pontos de desempenho abaixo identificam trabalho e alocações no código. A contribuição de cada um para o tempo total ainda precisa de medição.
 
+## Linha de base operacional em 29/12/2026
+
+A linha de base usa a coleta operacional do commit `aa462cf` e o procedimento de [Verificação local](verificacao.md#linha-de-base-operacional). A janela é fixa, de 12h55 a 13h20 UTC, com `MaxEvents = 0` em todos os modos. As sessões executaram sem elevação. A extração do Windows consultou o intervalo em hora local, como faz o menu. No Ubuntu 24.04 em WSL2, os pacotes foram gravados no sistema de arquivos da distribuição.
+
+O benchmark anterior de consulta usava períodos e limites diferentes para `All` e System. O benchmark forense controlado restringia a execução ao canal System e substituía inventários e cópia de artefatos. A opção `-Operational` nos dois scripts mantém esses cenários disponíveis e mede os modos com seus coletores reais.
+
+| Plataforma e PowerShell | Modo | Mediana em 3 execuções | Eventos publicados por execução |
+| --- | --- | ---: | ---: |
+| Windows 7.7.0 | Rápida | 236 ms | 10 |
+| Windows 7.7.0 | Específica | 301 ms | 10 |
+| Windows 7.7.0 | Completa | 8,82 s | 1.865 |
+| Windows 7.7.0 | Análise | 119,92 s | 212 |
+| Windows 7.7.0 | Triagem | 16,51 s | 200 |
+| Windows 5.1 | Rápida | 244 ms | 10 |
+| Windows 5.1 | Específica | 268 ms | 10 |
+| Windows 5.1 | Completa | 25,71 s | 1.161 |
+| Windows 5.1 | Análise | 58,13 s | 53 |
+| Windows 5.1 | Triagem | 7,52 s | 41 |
+| Ubuntu 7.7.1 | Específica | 3,07 s | 558 |
+| Ubuntu 7.7.1 | Completa | 910 ms | 928 |
+| Ubuntu 7.7.1 | Análise | 35,41 s | 558 |
+| Ubuntu 7.7.1 | Triagem | 20,59 s | 558 |
+
+No código desta linha de base, `All` já filtra canais por `RecordCount -gt 0`. Isso exclui canais vazios e também o valor nulo, além de deixar os canais excluídos fora do histórico por canal. A leitura da propriedade ocorre sem tratamento dedicado. Esses pontos precisam entrar na comparação da etapa de desempenho.
+
+No Ubuntu, a Específica gastou entre 730 e 814 ms por grupo na leitura e ordenação, incluindo o grupo Applications sem registros. A Completa gastou 834 ms na consulta agregada e 54 ms na gravação do CSV. Na Análise, os inventários voláteis somaram 21,66 s e as saídas brutas, 4,42 s. As fontes individuais mais demoradas foram `package-integrity` (3,40 s), `suid-sgid` (2,74 s), `softwares` (2,40 s) e a saída bruta de Authentication (2,18 s). Na Triagem, os inventários somaram 8,48 s e as saídas brutas, 3,53 s. Authentication em bruto foi a fonte mais demorada (2,06 s). A verificação de pacotes não integra a Triagem.
+
+No Windows com PowerShell 7.7.0, a Completa consultou 137 canais. A descoberta custou 4,05 s dentro dos 8,67 s de consulta agregada. Os canais mais demorados foram WMI-Activity/Operational (796 ms) e PowerShell/Operational (489 ms). A ordenação final levou 10 ms e a publicação do CSV, 134 ms. Em Rápida e Específica, System dominou a leitura, com 102 e 172 ms, respectivamente.
+
+No Windows PowerShell 5.1, a descoberta dos mesmos 137 canais custou 3,27 s, dentro de 25,47 s de consulta agregada. PowerShell/Operational (7,65 s) e TaskScheduler/Operational (7,01 s) dominaram a leitura. A ordenação final levou 13 ms e o CSV, 223 ms. A diferença de 704 eventos entre as duas sessões de Completa veio integralmente de WMI-Activity/Operational. As rodadas aconteceram em momentos distintos sobre canais vivos, portanto essa comparação entre runtimes não isola efeito de versão.
+
+Na Análise do Windows com PowerShell 7.7.0, os inventários somaram 78,64 s. O inventário de processos teve mediana de 39,46 s e variou de 35,30 a 82,66 s, com estado parcial nas três rodadas. A leitura dos navegadores levou 25,27 s e a coleta de artefatos, 3,52 s. Os eventos consolidados permaneceram idênticos nas três execuções, embora o número de arquivos validados no pacote tenha variado de 61 a 63.
+
+Na Triagem do Windows com PowerShell 7.7.0, os inventários somaram 11,99 s. Processos (7,18 s), serviços (2,29 s) e a saída bruta de PowerShell (551 ms) foram as fontes mais relevantes de suas fases. O histórico consumiu 431 ms e os hashes finais, 45 ms.
+
+Com Windows PowerShell 5.1, os inventários da Análise somaram 32,54 s, com processos (20,07 s) como a fonte mais lenta. A leitura dos navegadores levou 11,46 s. Na Triagem, os inventários somaram 3,80 s, liderados por serviços (1,96 s), rotas (719 ms) e processos (374 ms).
+
+Nas duas modalidades forenses do Windows houve 159 eventos a menos no PowerShell 5.1, todos do canal PowerShell/Operational. Em uma conferência posterior com os dois runtimes, os registros mais antigos dos canais WMI-Activity/Operational e PowerShell/Operational já eram posteriores ao intervalo de teste e ambos retornaram zero na janela. A comparação antes/depois precisa controlar a retenção dos canais, além do intervalo e do limite.
+
+A contagem e o SHA-256 do CSV ou do JSON consolidado ficaram estáveis dentro de cada série. Todos os arquivos que constavam nas somas do pacote foram conferidos. A Completa do Windows e os casos forenses ficaram parciais nos ambientes testados. Alguns itens do histórico da coleta, como arquivos forenses individuais e exportações do navegador, registram estado e contagem sem temporizador próprio. O relatório mostra o tempo agregado dessas fases.
+
 ## Arquitetura e fluxo atual
 
 | Componente | Responsabilidade e dependências |

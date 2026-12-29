@@ -8,6 +8,8 @@ Escolha o perfil, informe um nome como **Caso 123**, o examinador, o período e 
 
 Use **[B] Voltar** nos campos, nas escolhas e na confirmação. Em um console interativo, **B** durante a coleta retorna à confirmação no próximo ponto seguro. O caso interrompido fica no destino, com estado `Cancelado` e os hashes dos arquivos gravados. Após concluir, o programa oferece abrir a pasta do caso e pergunta se deseja voltar ao menu inicial. A resposta **S** volta ao menu de modos quando a coleta foi iniciada por `Iniciar.bat`, ou ao menu de perfis quando foi iniciada diretamente com `LogHarvest.ps1`.
 
+No Ubuntu, ao concluir uma extração ou um caso como root, o programa tenta abrir o destino na sessão gráfica da conta que chamou `sudo`. Se a sessão estiver indisponível ou a abertura falhar, o terminal mostra o caminho completo. Quando a conta pode atravessar a pasta pai, mas a leitura do destino exige ser dono de uma pasta de root, o programa pode oferecer transferir a propriedade apenas dessa pasta. Pressionar **Enter** mantém a propriedade. A transferência depende de **S** e se aplica apenas ao diretório de destino, sem efeito recursivo.
+
 ```powershell
 .\LogHarvest.ps1 -Platform Windows -Mode Forensic -Profile Access -CaseName 'Caso 123' -Examiner 'Ana' -Period Last7Days -NoMenu
 ```

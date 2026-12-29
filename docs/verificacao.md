@@ -78,6 +78,12 @@ Execute um perfil com `-MaxEvents 3`, confira os cinco diretórios do pacote e v
 
 Na coleta forense e na extração de eventos do Windows, confira a lista agrupada exibida ao final. **Completa** indica que a etapa terminou com sucesso. **Parcial** indica que a etapa preservou resultados e encontrou limitações. **Falhou** indica uma etapa que não pôde ser concluída. **Sem resultados** indica uma consulta que terminou sem itens no período. Compare os caminhos listados com os arquivos gravados e confira os motivos das falhas e dos resultados parciais. Na coleta forense, os caminhos são relativos à pasta do caso. A opção `-Silent` oculta a lista.
 
+### Abertura da pasta no Ubuntu
+
+Em uma sessão gráfica do Ubuntu 24.04, prepare uma pasta de teste com nome que inclua espaços. Execute uma extração curta com `sudo bash ./Iniciar-Ubuntu.sh --sem-instalar` e responda **S** à oferta de abrir o destino. Confira se o gerenciador de arquivos está na sessão do usuário e se o terminal ficou sem mensagens do aplicativo. Use **B** na pergunta sobre voltar ao menu para rever a oferta de abertura.
+
+Teste também com root sem `SUDO_USER` ou sem sessão gráfica. Após **S**, confira se o terminal mostra o caminho absoluto. Para testar a confirmação de acesso, use um destino descartável de root com modo `0700` sob uma pasta acessível ao usuário. Pressione **Enter** e confira com `stat` se o proprietário continua sendo root. Repita com **S** e confira o proprietário do destino e de um arquivo dentro dele para verificar o alcance da alteração.
+
 ### Histórico de navegação
 
 Em um perfil de navegador disponível para teste, use um intervalo que inclua uma visita conhecida e deixe outra de fora. Execute o perfil Acesso com `-Start` e `-End`. Confira `02_events/browser-history.csv`, `02_events/browser-history.json` e `BrowserVisitCount` no manifesto. Repita com `-MaxEvents 1` e verifique se cada perfil de navegador contribui com, no máximo, sua visita mais recente no intervalo. Confira os dois arquivos em `SHA256SUMS.txt`. [Cobertura e dependências](coleta-forense.md#histórico-de-navegação)
